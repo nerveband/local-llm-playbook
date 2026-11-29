@@ -17,15 +17,27 @@ function printHelp() {
       "",
       "Options:",
       "  --dom, --fast              Run fast virtual DOM verification in Node happy-dom (<200ms)",
-      "  --eval-js <expr|file|->    JS expression, .js file, or '-' (stdin); supports async/await and trailing ';'",
+      "  --eval-js <expr|file|->    JS expression, .js file, or '-' (stdin); returned value appears in JSON 'custom' (not console.log); supports async/await and trailing ';'",
       "  --expect-min-text <n>      Minimum visible body innerText length (default: 40)",
       "  --screenshot <path>        Save PNG screenshot to <path> (Chrome CDP mode)",
+      "  --viewport <WxH>           Chrome viewport size (default: 1280x900, e.g. 390x844)",
       "  --timeout <ms>             Timeout in milliseconds (default: 15000)",
       "  --session <name>           Accepted for CLI compatibility (no-op)",
       "  -h, --help                 Show help",
       "",
     ].join("\n"),
   );
+}
+
+function parseViewport(raw) {
+  const m = /^(\d{3,4})x(\d{3,4})$/i.exec(String(raw || "").trim());
+  if (!m) {
+    throw new Error(`Invalid --viewport '${raw}' (expected WxH like 1280x900 or 390x844)`);
+  }
+  return {
+    width: Number.parseInt(m[1], 10),
+    height: Number.parseInt(m[2], 10),
+  };
 }
 
 function parseArgs(argv) {
@@ -35,6 +47,8 @@ function parseArgs(argv) {
     evalJs: "",
     minText: 40,
     screenshot: "",
+    viewportWidth: 1280,
+    viewportHeight: 900,
     timeoutMs: Number(process.env.PI_VERIFY_UI_TIMEOUT_MS || 15000),
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -57,6 +71,12 @@ function parseArgs(argv) {
     }
     if (arg === "--screenshot") {
       opts.screenshot = argv[++i] || "";
+      continue;
+    }
+    if (arg === "--viewport") {
+      const vp = parseViewport(argv[++i] || "");
+      opts.viewportWidth = vp.width;
+      opts.viewportHeight = vp.height;
       continue;
     }
     if (arg === "--timeout") {
@@ -172,6 +192,7 @@ function buildResult({
   consoleErrors,
   pageErrors,
   screenshot,
+  viewport,
 }) {
   const custom = dom.custom !== undefined ? dom.custom : null;
   let customOk = true;
@@ -188,12 +209,16 @@ function buildResult({
     ok,
     mode,
     layoutChecked,
+    viewport,
     title: dom.title || "",
     bodyTextLen: Number(dom.bodyTextLen || 0),
     minTextRequired: minText,
     counts: dom.counts || { tables: 0, rows: 0, buttons: 0, inputs: 0, headings: 0 },
     zeroSizeInteractive: Number(dom.zeroSizeInteractive || 0),
     zeroSizeSelectors: Array.isArray(dom.zeroSizeSelectors) ? dom.zeroSizeSelectors : [],
+    horizontalOverflowPx: Number(dom.horizontalOverflowPx || 0),
+    occludedControlCount: Number(dom.occludedControlCount || 0),
+    occludedControls: Array.isArray(dom.occludedControls) ? dom.occludedControls : [],
     consoleErrorCount: consoleErrors.length,
     pageErrorCount: pageErrors.length,
     consoleErrors: consoleErrors.slice(0, 5).map((e) => String(e).slice(0, 160)),
@@ -210,6 +235,14 @@ function buildDomInspectionScript(minText, customExpr) {
   const evalSnippet = buildEvalSnippet(customExpr);
   return `(async () => {
   const doc = document;
+  const descEl = (el) => {
+    if (!el || !el.tagName) return "unknown";
+    const idPart = el.id ? "#" + el.id : "";
+    const clsPart = typeof el.className === "string" && el.className.trim()
+      ? "." + el.className.trim().split(/\\s+/).slice(0, 2).join(".")
+      : "";
+    return el.tagName.toLowerCase() + idPart + clsPart;
+  };
   const textLen = (doc.body?.innerText || doc.body?.textContent || "").trim().length;
   const tables = doc.querySelectorAll("table").length;
   const rows = doc.querySelectorAll("tr").length;
@@ -218,25 +251,65 @@ function buildDomInspectionScript(minText, customExpr) {
   const headings = doc.querySelectorAll("h1,h2,h3").length;
   let zeroSizeInteractive = 0;
   const zeroSizeSelectors = [];
-  for (const el of doc.querySelectorAll("button,input,select")) {
+  let occludedControlCount = 0;
+  const occludedControls = [];
+  const hasHitTest = typeof doc.elementFromPoint === "function" && window.innerWidth > 0 && window.innerHeight > 0;
+  for (const el of doc.querySelectorAll("button,a[href],input,select,textarea")) {
     if (el.tagName === "INPUT") {
       const t = (el.getAttribute("type") || "").toLowerCase();
       if (t === "hidden" || t === "file") continue;
     }
     const st = getComputedStyle(el);
-    if (st.display === "none" || st.visibility === "hidden") continue;
+    if (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) {
       zeroSizeInteractive++;
-      if (zeroSizeSelectors.length < 5) {
-        const idPart = el.id ? "#" + el.id : "";
-        const clsPart = typeof el.className === "string" && el.className.trim()
-          ? "." + el.className.trim().split(/\\s+/).slice(0, 2).join(".")
-          : "";
-        zeroSizeSelectors.push(el.tagName.toLowerCase() + idPart + clsPart);
+      if (zeroSizeSelectors.length < 5) zeroSizeSelectors.push(descEl(el));
+      continue;
+    }
+    if (hasHitTest && st.pointerEvents !== "none" && r.width >= 4 && r.height >= 4) {
+      let clipLeft = 0;
+      let clipTop = 0;
+      let clipRight = window.innerWidth;
+      let clipBottom = window.innerHeight;
+      for (let anc = el.parentElement; anc && anc !== doc.documentElement; anc = anc.parentElement) {
+        const ast = getComputedStyle(anc);
+        const clipsX =
+          ast.overflowX === "hidden" || ast.overflowX === "auto" || ast.overflowX === "scroll" || ast.overflowX === "clip";
+        const clipsY =
+          ast.overflowY === "hidden" || ast.overflowY === "auto" || ast.overflowY === "scroll" || ast.overflowY === "clip";
+        if (clipsX || clipsY) {
+          const ar = anc.getBoundingClientRect();
+          if (clipsX) {
+            clipLeft = Math.max(clipLeft, ar.left);
+            clipRight = Math.min(clipRight, ar.right);
+          }
+          if (clipsY) {
+            clipTop = Math.max(clipTop, ar.top);
+            clipBottom = Math.min(clipBottom, ar.bottom);
+          }
+        }
+      }
+      const visLeft = Math.max(r.left, clipLeft);
+      const visRight = Math.min(r.right, clipRight);
+      const visTop = Math.max(r.top, clipTop);
+      const visBottom = Math.min(r.bottom, clipBottom);
+      if (visRight - visLeft >= 4 && visBottom - visTop >= 4) {
+        const cx = (visLeft + visRight) / 2;
+        const cy = (visTop + visBottom) / 2;
+        const hit = doc.elementFromPoint(cx, cy);
+        if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
+          occludedControlCount++;
+          if (occludedControls.length < 5) {
+            occludedControls.push({ selector: descEl(el), coveredBy: descEl(hit) });
+          }
+        }
       }
     }
   }
+  const horizontalOverflowPx = hasHitTest
+    ? Math.max(0, Math.round((doc.documentElement?.scrollWidth || 0) - window.innerWidth))
+    : 0;
   let custom = await ` + evalSnippet + `;
   return {
     title: doc.title || "",
@@ -246,6 +319,9 @@ function buildDomInspectionScript(minText, customExpr) {
     counts: { tables, rows, buttons, inputs, headings },
     zeroSizeInteractive,
     zeroSizeSelectors,
+    horizontalOverflowPx,
+    occludedControlCount,
+    occludedControls,
     custom
   };
 })()`;
@@ -260,8 +336,8 @@ async function runDomMode(resolved, opts, customExpr) {
   const pageErrors = [];
   const win = new Window({
     url: resolved.url,
-    width: 1280,
-    height: 900,
+    width: opts.viewportWidth,
+    height: opts.viewportHeight,
     settings: {
       enableJavaScriptEvaluation: true,
       suppressCodeGenerationFromStringsWarning: true,
@@ -341,6 +417,7 @@ async function runDomMode(resolved, opts, customExpr) {
     return buildResult({
       mode: "happy-dom",
       layoutChecked: false,
+      viewport: `${opts.viewportWidth}x${opts.viewportHeight}`,
       dom: {
         title: doc.title || "",
         bodyTextLen: bodyText.length,
@@ -515,7 +592,7 @@ async function runChromeCdpMode(resolved, opts, customExpr) {
     "--metrics-recording-only",
     "--mute-audio",
     "--allow-file-access-from-files",
-    "--window-size=1280,900",
+    `--window-size=${opts.viewportWidth},${opts.viewportHeight}`,
     `--user-data-dir=${profileDir}`,
     "about:blank",
   ];
@@ -591,6 +668,12 @@ async function runChromeCdpMode(resolved, opts, customExpr) {
 
     await client.send("Page.enable");
     await client.send("Runtime.enable");
+    await client.send("Emulation.setDeviceMetricsOverride", {
+      width: opts.viewportWidth,
+      height: opts.viewportHeight,
+      deviceScaleFactor: 1,
+      mobile: opts.viewportWidth <= 500,
+    });
 
     const loadPromise = new Promise((resolve) => {
       const timer = setTimeout(resolve, opts.timeoutMs);
@@ -635,6 +718,7 @@ async function runChromeCdpMode(resolved, opts, customExpr) {
       consoleErrors,
       pageErrors,
       screenshot: opts.screenshot,
+      viewport: `${opts.viewportWidth}x${opts.viewportHeight}`,
     });
   } finally {
     process.off("SIGINT", sigHandler);

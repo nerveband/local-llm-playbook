@@ -100,9 +100,28 @@ export function isSplashProvider(provider: string): boolean {
   return provider === "surogate-local" || provider === "ornith-splash";
 }
 
-export function resolveInklingReasoningEffort(level: string | undefined): string | undefined {
-  if (process.env.PI_LOCAL_INKLING_FLOAT_EFFORT === "0") return level;
-  switch (String(level || "").trim().toLowerCase()) {
+export function isSplashModelsResponse(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data)) return false;
+  return data.some(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      String((entry as { owned_by?: unknown }).owned_by || "").trim().toLowerCase() === "splash",
+  );
+}
+
+export function resolveInklingReasoningEffort(
+  level: string | undefined,
+  options?: { isSplashBackend?: boolean },
+): string | undefined {
+  const clean = String(level || "").trim().toLowerCase();
+  if (process.env.PI_LOCAL_INKLING_FLOAT_EFFORT === "0" || options?.isSplashBackend === true) {
+    if (clean === "off") return "none";
+    return clean || level;
+  }
+  switch (clean) {
     case "off":
       return "none";
     case "minimal":
@@ -362,6 +381,7 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
   let lastCtx: ExtensionContext | null = null;
   let ticker: ReturnType<typeof setInterval> | null = null;
   let statusEndpointUnsupported = false;
+  let detectedSplashBackend: boolean | null = null;
   let warnedThinkingLeak = false;
   let consecutiveThinkingCapHits = 0;
   let lastSentThinkingBudget: number | null = null;
@@ -549,6 +569,35 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     }
   }
 
+  async function detectInklingSplashBackend(model: ExtensionContext["model"]): Promise<boolean> {
+    if (detectedSplashBackend !== null) return detectedSplashBackend;
+    const origin = resolveServerOrigin(model);
+    if (!origin) {
+      detectedSplashBackend = false;
+      return false;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 600);
+      const res = await fetch(`${origin}/v1/models`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        detectedSplashBackend = false;
+        return false;
+      }
+      const body = (await res.json()) as unknown;
+      detectedSplashBackend = isSplashModelsResponse(body);
+      return detectedSplashBackend;
+    } catch {
+      detectedSplashBackend = false;
+      return false;
+    }
+  }
+
   pi.on("session_start", (_event, ctx) => {
     disposed = false;
     lastCtx = ctx;
@@ -557,6 +606,7 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     lastCompletedSummary = null;
     latestStatusSnapshot = null;
     statusEndpointUnsupported = false;
+    detectedSplashBackend = null;
     warnedThinkingLeak = false;
     consecutiveThinkingCapHits = 0;
     lastSentThinkingBudget = null;
@@ -567,12 +617,13 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     lastCtx = ctx;
     latestStatusSnapshot = null;
     statusEndpointUnsupported = false;
+    detectedSplashBackend = null;
     warnedThinkingLeak = false;
     consecutiveThinkingCapHits = 0;
     lastSentThinkingBudget = null;
   });
 
-  pi.on("before_provider_request", (event, ctx) => {
+  pi.on("before_provider_request", async (event, ctx) => {
     lastCtx = ctx;
     if (!isLocalProviderModel(ctx.model)) return;
     const payload = event.payload as Record<string, unknown> | null;
@@ -632,7 +683,11 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
       const effectiveLevel = adaptiveEnabled
         ? resolveEscalatedThinkingLevel(baseLevel, Number(g.__piLocalEscalation?.offset || 0))
         : baseLevel;
-      const mapped = resolveInklingReasoningEffort(effectiveLevel);
+      const isSplashBackend =
+        process.env.PI_LOCAL_INKLING_FLOAT_EFFORT === "0"
+          ? true
+          : await detectInklingSplashBackend(ctx.model);
+      const mapped = resolveInklingReasoningEffort(effectiveLevel, { isSplashBackend });
       if (mapped && nextPayload.reasoning_effort !== mapped) {
         nextPayload.reasoning_effort = mapped;
         changed = true;

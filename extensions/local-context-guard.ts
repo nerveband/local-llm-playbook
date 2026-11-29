@@ -171,9 +171,17 @@ export function isWorkspaceScratchScript(toolName: string, input: Record<string,
 }
 
 export function isTmpScratchScriptWrite(toolName: string, input: Record<string, unknown> | undefined): boolean {
-  if (toolName !== "write" || !input) return false;
-  const p = String(input.path ?? input.file_path ?? "");
-  return /^\/(?:private\/)?(?:var\/)?tmp\/.*\.(?:py|js|mjs|cjs)$/i.test(p);
+  if (!input) return false;
+  if (toolName === "write") {
+    const p = String(input.path ?? input.file_path ?? "");
+    return /^\/(?:private\/)?(?:var\/)?tmp\/.*\.(?:py|js|mjs|cjs)$/i.test(p);
+  }
+  if (toolName === "bash") {
+    const cmd = typeof input.command === "string" ? input.command : "";
+    const header = cmd.split(/\r?\n/, 1)[0] ?? "";
+    return /(?:>>?|tee(?:\s+-a)?)\s*["']?\/(?:private\/)?(?:var\/)?tmp\/[^\s"'|;&]+\.(?:py|js|mjs|cjs)\b/i.test(header);
+  }
+  return false;
 }
 
 /** Detect slow whole-filesystem find scans starting from root `/`. */
@@ -497,13 +505,125 @@ export function checkCliLoopBlock(
 }
 
 /** Warn when pi-verify-ui checks an HTML bundle older than the last edited JS/CSS/HTML source. */
+export interface PiVerifyUiVisualWarnings {
+  warnings: string[];
+  screenshotPath: string | null;
+  missingScreenshot: boolean;
+}
+
+/**
+ * Extract deterministic visual/layout warnings and screenshot inspection prompts from pi-verify-ui JSON output.
+ */
+export function extractPiVerifyUiVisualWarnings(outputText: string): PiVerifyUiVisualWarnings {
+  const empty: PiVerifyUiVisualWarnings = { warnings: [], screenshotPath: null, missingScreenshot: false };
+  if (!outputText || !outputText.trim()) return empty;
+
+  const lines = outputText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("{") && l.endsWith("}"));
+  if (lines.length === 0) return empty;
+
+  let parsed: Record<string, unknown> | null = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const cand = JSON.parse(lines[i]) as Record<string, unknown>;
+      if (cand && typeof cand === "object" && "mode" in cand && "ok" in cand) {
+        parsed = cand;
+        break;
+      }
+    } catch {
+      // Ignore non-JSON lines.
+    }
+  }
+  if (!parsed) return empty;
+
+  const warnings: string[] = [];
+  const occludedCount = Number(parsed.occludedControlCount || 0);
+  if (occludedCount > 0) {
+    const items = Array.isArray(parsed.occludedControls) ? parsed.occludedControls : [];
+    const detail = items
+      .slice(0, 3)
+      .map((entry) => {
+        if (!entry || typeof entry !== "object") return "control";
+        const rec = entry as { selector?: unknown; coveredBy?: unknown };
+        return `${String(rec.selector || "control")} covered by ${String(rec.coveredBy || "element")}`;
+      })
+      .join("; ");
+    warnings.push(
+      `[ACTION REQUIRED: pi-verify-ui detected ${occludedCount} occluded interactive control(s): ${detail}. Fix fixed/sticky z-index or layout padding so controls are clickable.]`,
+    );
+  }
+
+  const overflowPx = Number(parsed.horizontalOverflowPx || 0);
+  if (overflowPx > 4) {
+    const vp = typeof parsed.viewport === "string" && parsed.viewport ? ` at viewport ${parsed.viewport}` : "";
+    warnings.push(
+      `[Visual layout warning: Horizontal page overflow of ${overflowPx}px detected${vp}. Fix container width or responsive wrapping so nothing clips horizontally.]`,
+    );
+  }
+
+  const screenshotPath =
+    typeof parsed.screenshot === "string" && parsed.screenshot.trim() ? parsed.screenshot.trim() : null;
+  const missingScreenshot = parsed.mode === "chrome-cdp" && !screenshotPath;
+
+  return { warnings, screenshotPath, missingScreenshot };
+}
+
+/** Strip heredoc payload lines so text written into notes/files never masquerades as shell commands. */
+export function stripHeredocBodies(cmd: string): string {
+  if (!cmd || !cmd.includes("<<")) return cmd;
+  const lines = cmd.split(/\r?\n/);
+  const kept: string[] = [];
+  let activeDelim: string | null = null;
+  for (const line of lines) {
+    if (activeDelim !== null) {
+      if (line.trim() === activeDelim) {
+        activeDelim = null;
+      }
+      continue;
+    }
+    kept.push(line);
+    const m = line.match(/<<-?\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))/);
+    if (m) {
+      activeDelim = m[1] ?? m[2] ?? m[3] ?? null;
+    }
+  }
+  return kept.join("\n");
+}
+
+/** Detect common pi-verify-ui usage pitfalls (piping through head/tail or console.log instead of return). */
+export function detectPiVerifyUiUsageTips(cmd: string, outputText: string): string[] {
+  const shellCmd = stripHeredocBodies(cmd);
+  if (!shellCmd || !/\bpi-verify-ui\b/.test(shellCmd)) return [];
+  const tips: string[] = [];
+  if (/\bpi-verify-ui\b(?:(?!&&)[^\n;])*\|\s*(?:head|tail)\b/.test(shellCmd)) {
+    tips.push(
+      "[pi-verify-ui tip: Do not pipe pi-verify-ui through head/tail; it already emits 1 compact JSON line and piping hides crash/OOM diagnostics.]",
+    );
+  }
+  if (
+    /--eval-js\b/.test(shellCmd) &&
+    /\bconsole\.log\b/.test(shellCmd) &&
+    /"custom"\s*:\s*null\b/.test(outputText || "")
+  ) {
+    tips.push(
+      '[pi-verify-ui tip: --eval-js captures the returned value in JSON "custom" (not console.log). Return an object/array (e.g. "return { ok: true, ... };").]',
+    );
+  }
+  return tips;
+}
+
 export function detectStaleHtmlBundle(
   cmd: string,
   cwd: string,
   lastSourceEdit: { file: string; mtimeMs: number } | null,
 ): { htmlFile: string; sourceFile: string } | null {
-  if (!cmd || !/\bpi-verify-ui\b/.test(cmd) || !lastSourceEdit) return null;
-  const match = cmd.match(/(?:^|\s)(?:"([^"\s]+\.html?)"|'([^'\s]+\.html?)'|([^\s"';&|]+\.html?))/i);
+  const shellCmd = stripHeredocBodies(cmd);
+  if (!shellCmd || !/\bpi-verify-ui\b/.test(shellCmd) || !lastSourceEdit) return null;
+  const invokeMatch = shellCmd.match(/\bpi-verify-ui\b[^\n;|&]*/);
+  const invokeSeg = invokeMatch?.[0] ?? "";
+  const match = invokeSeg.match(/(?:^|\s)(?:"([^"\s]+\.html?)"|'([^'\s]+\.html?)'|([^\s"';&|]+\.html?))/i);
   const rawHtml = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
   if (!rawHtml) return null;
   const expanded = rawHtml.replace(/^\$\{?PWD\}?\//, `${cwd}/`);
@@ -524,11 +644,12 @@ export function detectStaleHtmlBundle(
 
 /** Classify repeated turn-by-turn external CLI families that should be batched. */
 export function extractCliCommandFamily(cmd: string): string | null {
-  if (!cmd) return null;
-  if (/\bpi-verify-ui\b/.test(cmd)) return "pi-verify-ui";
-  if (/\bagent-browser\b/.test(cmd)) return "agent-browser";
-  if (/\bbrowser-use\b/.test(cmd)) return "browser-use";
-  if (/^\s*(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*(?:curl|wget|http)\b/.test(cmd)) {
+  const shellCmd = stripHeredocBodies(cmd);
+  if (!shellCmd) return null;
+  if (/\bpi-verify-ui\b/.test(shellCmd)) return "pi-verify-ui";
+  if (/\bagent-browser\b/.test(shellCmd)) return "agent-browser";
+  if (/\bbrowser-use\b/.test(shellCmd)) return "browser-use";
+  if (/^\s*(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*(?:curl|wget|http)\b/.test(shellCmd)) {
     return "http-cli";
   }
   return null;
@@ -1811,7 +1932,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       return {
         block: true,
         reason:
-          "Local tool guard: do not write scratch scripts into /tmp. For HTML/UI verification, call bash with `pi-verify-ui --dom /ABS/PATH/file.html --eval-js \"...\"`; for code deliverables, write files in the current working directory.",
+          "Local tool guard: do not write scratch scripts into /tmp. Write files in the current working directory with write(path, content) (for UI checks, e.g. write('check_ui.js', ...) and run `pi-verify-ui --dom /ABS/PATH/file.html --eval-js check_ui.js`).",
       };
     }
 
@@ -2227,9 +2348,29 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
         }
       }
 
-      if (/\bpi-verify-ui\b/.test(cmd)) {
+      const shellCmd = stripHeredocBodies(cmd);
+      if (/\bpi-verify-ui\b/.test(shellCmd)) {
         piVerifyUiRan = true;
-      } else if (!piVerifyUiRan && /\b(?:agent-browser|browser-use)\b/.test(cmd)) {
+        for (const tip of detectPiVerifyUiUsageTips(cmd, fullText)) {
+          hints.push(tip);
+        }
+        if (!event.isError) {
+          const visual = extractPiVerifyUiVisualWarnings(fullText);
+          for (const w of visual.warnings) {
+            appendLocalTrace("local-context-guard", "ui_visual_warning", { warning: w });
+            hints.push(w);
+          }
+          if (visual.screenshotPath) {
+            hints.push(
+              `[Visual check next: Call read('${visual.screenshotPath}') to visually inspect the rendered PNG for covered controls/pagination, ragged wrapping, clipped text, misleading pointer cursors, or competing buttons, and fix what you see once.]`,
+            );
+          } else if (visual.missingScreenshot) {
+            hints.push(
+              "[Visual check tip: Re-run your final real-Chrome pi-verify-ui check with '--screenshot /tmp/ui-check.png' (and '--viewport 390x844 --screenshot /tmp/ui-mobile.png' if responsive) and call read on the PNG to catch visual/occlusion bugs.]",
+            );
+          }
+        }
+      } else if (!piVerifyUiRan && /\b(?:agent-browser|browser-use)\b/.test(shellCmd)) {
         hints.push(
           "[Browser efficiency hint: Do not drive agent-browser or browser-use manually. Use pi-verify-ui --dom /ABS/PATH/file.html --eval-js ... for fast virtual DOM checks, or pi-verify-ui /ABS/PATH/file.html --eval-js ... for single-shot headless Chrome verification.]",
         );

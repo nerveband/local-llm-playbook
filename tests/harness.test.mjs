@@ -11,6 +11,7 @@ import {
   checkSyntaxForFile,
   detectHardcodedSecrets,
   detectPeriodicToolCycle,
+  detectPiVerifyUiUsageTips,
   detectPrematureStop,
   detectStaleHtmlBundle,
   evaluateFileModifyChurn,
@@ -18,6 +19,7 @@ import {
   extractAgentBrowserSessions,
   extractBashInPlaceEditTarget,
   extractCliCommandFamily,
+  extractPiVerifyUiVisualWarnings,
   findClosestEditLineHint,
   findRecentlyModifiedCodeFiles,
   getEditToolExample,
@@ -34,11 +36,13 @@ import {
   repairEditArguments,
   repairMacOsTimeoutCommand,
   repairMisnamedCliToolCall,
+  stripHeredocBodies,
 } from "../extensions/local-context-guard.ts";
 import { evaluateVerifySpec, shouldSkipGoalGateRetry } from "../extensions/local-goal-gate.ts";
 import { parseCriticVerdict, collectCriticBundle, shouldSkipAutoCriticForProvider } from "../extensions/local-critic.ts";
 import {
   detectThinkingLeak,
+  isSplashModelsResponse,
   isSplashProvider,
   resolveAdaptiveSplashThinkingBudget,
   resolveEscalatedThinkingLevel,
@@ -49,6 +53,11 @@ import {
   shouldInjectExplicitThinkingOff,
 } from "../extensions/local-omlx-meter.ts";
 import { appendLocalTrace } from "../extensions/local-trace.ts";
+import {
+  isDesignRelevantPath,
+  resolveImpeccableLauncher,
+  runImpeccableHook,
+} from "../extensions/impeccable-design-hook.ts";
 
 const REPO_DIR = path.resolve(import.meta.dirname, "..");
 
@@ -884,4 +893,201 @@ test("goal-gate abort skip, surgical python heredoc, recent file watcher, loop b
     assert.equal(res.status, "ok");
     assert.equal(res.stdout.trim(), "42");
   }
+});
+
+test("extractPiVerifyUiVisualWarnings surfaces occluded controls, horizontal overflow, and screenshot nudges", () => {
+  const occludedPayload = JSON.stringify({
+    ok: true,
+    mode: "chrome-cdp",
+    viewport: "390x844",
+    horizontalOverflowPx: 28,
+    occludedControlCount: 2,
+    occludedControls: [
+      { selector: "button#pgPrev", coveredBy: "div#actionbar.actionbar" },
+      { selector: "button#pgNext", coveredBy: "div#actionbar.actionbar" },
+    ],
+    screenshot: "/tmp/ui-mobile.png",
+  });
+  const res = extractPiVerifyUiVisualWarnings(`noise\n${occludedPayload}\n`);
+  assert.equal(res.warnings.length, 2);
+  assert.match(res.warnings[0], /2 occluded interactive control/);
+  assert.match(res.warnings[0], /button#pgPrev covered by div#actionbar/);
+  assert.match(res.warnings[1], /Horizontal page overflow of 28px detected at viewport 390x844/);
+  assert.equal(res.screenshotPath, "/tmp/ui-mobile.png");
+  assert.equal(res.missingScreenshot, false);
+
+  const noShot = extractPiVerifyUiVisualWarnings(
+    JSON.stringify({ ok: true, mode: "chrome-cdp", occludedControlCount: 0, horizontalOverflowPx: 0 }),
+  );
+  assert.equal(noShot.warnings.length, 0);
+  assert.equal(noShot.screenshotPath, null);
+  assert.equal(noShot.missingScreenshot, true);
+});
+
+test("impeccable-design-hook detects UI paths, finds launcher, and runs smoke check cleanly", () => {
+  withTempDir((dir) => {
+    assert.equal(isDesignRelevantPath(path.join(dir, "styles.css"), dir), true);
+    assert.equal(isDesignRelevantPath(path.join(dir, "App.tsx"), dir), true);
+    assert.equal(isDesignRelevantPath(path.join(dir, "worker.py"), dir), false);
+
+    // JS files become relevant when UI files exist in cwd or UI naming matches
+    assert.equal(isDesignRelevantPath(path.join(dir, "util.js"), dir), false);
+    assert.equal(isDesignRelevantPath(path.join(dir, "review_ui.js"), dir), true);
+    fs.writeFileSync(path.join(dir, "index.html"), "<html><body>Hi</body></html>", "utf-8");
+    assert.equal(isDesignRelevantPath(path.join(dir, "util.js"), dir), true);
+
+    const fakeBinDir = path.join(dir, ".agents", "skills", "impeccable", "scripts");
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakeLauncher = path.join(fakeBinDir, "impeccable");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    assert.equal(resolveImpeccableLauncher({}, dir), fakeLauncher);
+
+    const realLauncher = resolveImpeccableLauncher();
+    if (realLauncher) {
+      const slopCss = path.join(dir, "slop.css");
+      fs.writeFileSync(
+        slopCss,
+        ".h { background: linear-gradient(90deg, #8b5cf6, #ec4899); -webkit-background-clip: text; color: transparent; }\n",
+        "utf-8",
+      );
+      const out = runImpeccableHook(
+        realLauncher,
+        {
+          session_id: "unit-test",
+          hook_event_name: "PostToolUse",
+          tool_name: "Write",
+          tool_input: { file_path: slopCss },
+        },
+        dir,
+        8000,
+      );
+      assert.match(out, /gradient-text/);
+    }
+  });
+});
+
+test("trace-driven guard fixes: /tmp bash heredoc block, heredoc-safe stale bundle detection, and pi-verify-ui usage tips", () => {
+  assert.equal(isTmpScratchScriptWrite("bash", { command: "cat > /tmp/check_ui.js <<'EOF'\nconsole.log(1)\nEOF" }), true);
+  assert.equal(isTmpScratchScriptWrite("bash", { command: "cat > /tmp/test_decisions.json <<'EOF'\n{}\nEOF" }), false);
+  assert.equal(isTmpScratchScriptWrite("bash", { command: "cat > check_ui.js <<'EOF'\nconsole.log(1)\nEOF" }), false);
+
+  const notesHeredoc = [
+    "cat >> notes.md <<'EOF'",
+    "## Phase 2 complete",
+    "- review_ui.html, review_ui.js built into review.html",
+    "- verified with pi-verify-ui",
+    "EOF",
+  ].join("\n");
+  assert.equal(stripHeredocBodies(notesHeredoc), "cat >> notes.md <<'EOF'");
+  assert.equal(extractCliCommandFamily(notesHeredoc), null);
+
+  withTempDir((dir) => {
+    const templateHtml = path.join(dir, "review_ui.html");
+    const builtHtml = path.join(dir, "review.html");
+    const jsPath = path.join(dir, "review_ui.js");
+    fs.writeFileSync(templateHtml, "<html>template</html>");
+    fs.writeFileSync(jsPath, "console.log('updated');");
+    fs.writeFileSync(builtHtml, "<html>built</html>");
+    const now = Date.now() / 1000;
+    fs.utimesSync(templateHtml, now - 60, now - 60);
+    fs.utimesSync(jsPath, now - 10, now - 10);
+    fs.utimesSync(builtHtml, now, now);
+    const srcMtime = fs.statSync(jsPath).mtimeMs;
+
+    assert.equal(detectStaleHtmlBundle(notesHeredoc, dir, { file: "review_ui.js", mtimeMs: srcMtime }), null);
+    assert.equal(
+      detectStaleHtmlBundle("ls review_ui.html && pi-verify-ui review.html --dom", dir, {
+        file: "review_ui.js",
+        mtimeMs: srcMtime,
+      }),
+      null,
+    );
+  });
+
+  const pipeTips = detectPiVerifyUiUsageTips("pi-verify-ui --dom review.html --eval-js check_ui.js 2>&1 | tail -30", "{}");
+  assert.equal(pipeTips.length, 1);
+  assert.match(pipeTips[0], /Do not pipe pi-verify-ui/);
+
+  const logTips = detectPiVerifyUiUsageTips(
+    'pi-verify-ui --dom review.html --eval-js "console.log(123)"',
+    '{"ok":true,"mode":"happy-dom","custom":null}',
+  );
+  assert.equal(logTips.length, 1);
+  assert.match(logTips[0], /JSON "custom"/);
+
+  assert.deepEqual(
+    detectPiVerifyUiUsageTips(
+      'pi-verify-ui --dom review.html --eval-js "(() => ({ ok: true }))()"',
+      '{"ok":true,"mode":"happy-dom","custom":{"ok":true}}',
+    ),
+    [],
+  );
+
+  assert.equal(isSplashModelsResponse({ data: [{ id: "inkling", owned_by: "splash" }] }), true);
+  assert.equal(isSplashModelsResponse({ data: [{ id: "inkling", owned_by: "omlx" }] }), false);
+  assert.equal(resolveInklingReasoningEffort("medium"), "0.50");
+  assert.equal(resolveInklingReasoningEffort("medium", { isSplashBackend: true }), "medium");
+  assert.equal(resolveInklingReasoningEffort("low", { isSplashBackend: true }), "low");
+  assert.equal(resolveInklingReasoningEffort("off", { isSplashBackend: true }), "none");
+});
+
+test("pi-verify-ui clips hit-testing to overflow scroll containers while still catching real occlusion", () => {
+  withTempDir((dir) => {
+    const html = path.join(dir, "scroll_clip.html");
+    fs.writeFileSync(
+      html,
+      [
+        "<!doctype html><html><head><title>Scroll Clip</title><style>",
+        "body { margin: 0; font-family: sans-serif; }",
+        "#rail { width: 220px; height: 140px; overflow-y: auto; border: 1px solid #ccc; }",
+        "#rail button { display: block; width: 100%; height: 60px; }",
+        "#bar { position: fixed; left: 0; top: 180px; width: 260px; height: 60px; background: #111; color: #fff; }",
+        "</style></head><body>",
+        "<div id='rail'>",
+        "  <button id='b1'>Item 1 visible</button>",
+        "  <button id='b2'>Item 2 visible</button>",
+        "  <button id='b3'>Item 3 scrolled below rail</button>",
+        "  <button id='b4'>Item 4 scrolled below rail</button>",
+        "</div>",
+        "<div id='bar'>Action Bar Below Rail</div>",
+        "<p>Enough body text for the minimum text length requirement in pi-verify-ui.</p>",
+        "</body></html>",
+      ].join("\n"),
+      "utf-8",
+    );
+    const parsed = JSON.parse(
+      execFileSync(path.join(REPO_DIR, "bin/pi-verify-ui"), [html, "--viewport", "1280x900"], {
+        encoding: "utf-8",
+      }).trim().split("\n").pop(),
+    );
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.occludedControlCount, 0);
+  });
+});
+
+test("pi-local auto-enables better-edit for Inkling with clean opt-out and hashline override", () => {
+  const piLocalBin = path.join(REPO_DIR, "bin/pi-local");
+  const betterEditPath = path.join(
+    os.homedir(),
+    ".local/share/pi-local-extensions/node_modules/pi-better-edit/dist/index.js",
+  );
+  const runPrint = (args) =>
+    execFileSync(piLocalBin, ["--no-autostart", "--print-cmd", ...args], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+
+  const inklingDefault = runPrint(["--inkling"]);
+  if (fs.existsSync(betterEditPath)) {
+    assert.match(inklingDefault, /pi-better-edit\/dist\/index\.js/);
+  }
+  assert.doesNotMatch(inklingDefault, /pi-hashline-edit\/index\.ts/);
+
+  const inklingStandard = runPrint(["--inkling", "--no-better-edit"]);
+  assert.doesNotMatch(inklingStandard, /pi-better-edit\/dist\/index\.js/);
+  assert.doesNotMatch(inklingStandard, /pi-hashline-edit\/index\.ts/);
+
+  const inklingHashline = runPrint(["--inkling", "--hashline"]);
+  assert.doesNotMatch(inklingHashline, /pi-better-edit\/dist\/index\.js/);
+  assert.match(inklingHashline, /pi-hashline-edit\/index\.ts/);
 });

@@ -21,8 +21,9 @@ USE_PHASE_TOOL=1
 USE_CONTEXT_GUARD=1
 USE_GOAL_GATE=1
 USE_CRITIC=1
+USE_IMPECCABLE=1
 USE_HASHLINE="auto"
-USE_BETTER_EDIT=0
+USE_BETTER_EDIT="auto"
 USE_CODE_TOOL=0
 USE_CODEMODE=0
 USE_PREFLIGHT=0
@@ -55,7 +56,8 @@ Options:
   --no-think       Shortcut for --think off
   --hashline       Enable pi-hashline-edit read/edit override (auto-enabled for Surogate & Ornith)
   --no-hashline    Disable pi-hashline-edit even for Surogate & Ornith
-  --better-edit    Use pi-better-edit (4-char hash anchors + persistent undo) instead of standard/hashline edit
+  --better-edit    Use pi-better-edit (4-char hash anchors + persistent undo; auto-enabled for Inkling)
+  --no-better-edit Disable pi-better-edit even for Inkling (use standard edit)
   --code-tool      Enable lean pi-code-tool sandboxed Python tool (bridges Pi tools, auto-approves edits)
   --codemode       Keep Pi's codemode tool enabled (heavy schema; prefer --code-tool for local models)
   --preflight      Inject Turn-0 zero-PII workspace/CSV schema snapshot into static prompt
@@ -64,6 +66,7 @@ Options:
   --trace          Write per-turn JSONL flight-recorder traces to /tmp/pi-local-traces/
   --no-goal-gate   Skip local-goal-gate (/goal and .pi-verify.json deliverable verifier)
   --no-critic      Skip local-critic extension (/critic command)
+  --no-impeccable  Skip Impeccable post-edit design detector hook
   --subagents      Load isolated pi-subagents extension for multi-step delegation
   --no-phase-tool  Skip local phase_handoff tool / /next-phase extension
   --no-context-guard Skip local-context-guard output trimmer and failure recovery hints
@@ -155,7 +158,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --better-edit)
-      USE_BETTER_EDIT=1
+      USE_BETTER_EDIT="1"
+      shift
+      ;;
+    --no-better-edit|--standard-edit)
+      USE_BETTER_EDIT="0"
       shift
       ;;
     --code-tool)
@@ -188,6 +195,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-critic)
       USE_CRITIC=0
+      shift
+      ;;
+    --no-impeccable)
+      USE_IMPECCABLE=0
       shift
       ;;
     --subagents)
@@ -289,7 +300,7 @@ find_surogate_bin() {
 }
 
 surogate_splash_running() {
-  pgrep -f -- "splash-1\.7\.0-m1 serve .*--port 18091" >/dev/null 2>&1
+  pgrep -f -- "splash-[0-9][^[:space:]]* serve .*--port 18091" >/dev/null 2>&1
 }
 
 stop_surogate() {
@@ -299,9 +310,9 @@ stop_surogate() {
     return 0
   fi
   if surogate_splash_running; then
-    pkill -TERM -f -- "splash-1\.7\.0-m1 serve .*--port 18091" 2>/dev/null || true
+    pkill -TERM -f -- "splash-[0-9][^[:space:]]* serve .*--port 18091" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "splash-1\.7\.0-m1 serve .*--port 18091" 2>/dev/null || true
+    pkill -KILL -f -- "splash-[0-9][^[:space:]]* serve .*--port 18091" 2>/dev/null || true
   fi
 }
 
@@ -327,7 +338,7 @@ find_ornith_splash_bin() {
 }
 
 ornith_splash_running() {
-  pgrep -f -- "splash-1\.7\.0-m1 serve .*--port 18092" >/dev/null 2>&1
+  pgrep -f -- "splash-[0-9][^[:space:]]* serve .*--port 18092" >/dev/null 2>&1
 }
 
 stop_ornith_splash() {
@@ -337,9 +348,9 @@ stop_ornith_splash() {
     return 0
   fi
   if ornith_splash_running; then
-    pkill -TERM -f -- "splash-1\.7\.0-m1 serve .*--port 18092" 2>/dev/null || true
+    pkill -TERM -f -- "splash-[0-9][^[:space:]]* serve .*--port 18092" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "splash-1\.7\.0-m1 serve .*--port 18092" 2>/dev/null || true
+    pkill -KILL -f -- "splash-[0-9][^[:space:]]* serve .*--port 18092" 2>/dev/null || true
   fi
 }
 
@@ -354,6 +365,10 @@ start_ornith_splash() {
 
 ornith_app_running() {
   pgrep -f "/Applications/oMLX\.app/Contents/MacOS/oMLX" >/dev/null 2>&1 || pgrep -x "oMLX" >/dev/null 2>&1
+}
+
+inkling_omlx_running() {
+  pgrep -f -- "inkling-omlx-live/state" >/dev/null 2>&1
 }
 
 stop_inkling() {
@@ -437,7 +452,7 @@ SUROGATE_UP=0
 [[ "$SUROGATE_CODE" != "000" ]] && SUROGATE_UP=1
 
 stop_all_models() {
-  if [[ "$INKLING_UP" == "1" ]]; then
+  if [[ "$INKLING_UP" == "1" ]] || inkling_omlx_running; then
     print -u2 "Stopping inkling-omlx (port 18089)..."
     stop_inkling
   fi
@@ -492,7 +507,7 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
 
   print -u2 ""
   print -u2 "pi-local: choose local model"
-  print -u2 "  1) Inkling 2 Mini (128K, port 18089)        [$INKLING_STATUS]"
+  print -u2 "  1) Inkling 2 Mini Unbound v3 (128K, port 18089) [$INKLING_STATUS]"
   print -u2 "  2) Ornith 1.5 35B-A3B (128K, port 18092)   [$ORNITH_STATUS]"
   print -u2 "  3) Surogate 3.7 Flash (128K, port 18091)   [$SUROGATE_STATUS]"
   print -u2 "  4) Stop all local models and exit"
@@ -608,7 +623,7 @@ else
       start_inkling
     fi
   elif [[ "$MODEL" == surogate-local/* ]]; then
-    if [[ "$INKLING_UP" == "1" ]]; then
+    if [[ "$INKLING_UP" == "1" ]] || inkling_omlx_running; then
       print -u2 "Stopping inkling-omlx to free RAM for Surogate..."
       stop_inkling
     fi
@@ -625,7 +640,7 @@ else
       start_surogate
     fi
   elif [[ "$MODEL" == ornith-splash/* ]]; then
-    if [[ "$INKLING_UP" == "1" ]]; then
+    if [[ "$INKLING_UP" == "1" ]] || inkling_omlx_running; then
       print -u2 "Stopping inkling-omlx to free RAM for Ornith..."
       stop_inkling
     fi
@@ -642,7 +657,7 @@ else
       start_ornith_splash
     fi
   elif [[ "$MODEL" == omlx-local/* || "$MODEL" == omlx/* ]]; then
-    if [[ "$INKLING_UP" == "1" ]]; then
+    if [[ "$INKLING_UP" == "1" ]] || inkling_omlx_running; then
       print -u2 "Stopping inkling-omlx to free RAM for Ornith..."
       stop_inkling
     fi
@@ -701,20 +716,24 @@ add_ext() {
 }
 
 HASHLINE_ACTIVE=0
+BETTER_EDIT_ACTIVE=0
 EDIT_MODE="standard"
 if [[ "$USE_BETTER_EDIT" == "1" ]]; then
+  BETTER_EDIT_ACTIVE=1
+elif [[ "$USE_HASHLINE" == "1" ]]; then
+  HASHLINE_ACTIVE=1
+elif [[ "$USE_BETTER_EDIT" == "auto" ]] && [[ "$MODEL" == inkling-local/* ]]; then
+  BETTER_EDIT_ACTIVE=1
+elif [[ "$USE_HASHLINE" == "auto" ]] && [[ "$MODEL" == surogate-local/* || "$MODEL" == ornith-splash/* || "$MODEL" == omlx-local/* ]]; then
+  HASHLINE_ACTIVE=1
+fi
+
+if [[ "$BETTER_EDIT_ACTIVE" == "1" ]] && [[ -f "$LOCAL_EXT_ROOT/pi-better-edit/dist/index.js" ]]; then
   EDIT_MODE="better-edit"
   add_ext "$LOCAL_EXT_ROOT/pi-better-edit/dist/index.js"
-else
-  if [[ "$USE_HASHLINE" == "1" ]]; then
-    HASHLINE_ACTIVE=1
-  elif [[ "$USE_HASHLINE" == "auto" ]] && [[ "$MODEL" == surogate-local/* || "$MODEL" == ornith-splash/* || "$MODEL" == omlx-local/* ]]; then
-    HASHLINE_ACTIVE=1
-  fi
-  if [[ "$HASHLINE_ACTIVE" == "1" ]]; then
-    EDIT_MODE="hashline"
-    add_ext "$LOCAL_EXT_ROOT/pi-hashline-edit/index.ts"
-  fi
+elif [[ "$HASHLINE_ACTIVE" == "1" ]]; then
+  EDIT_MODE="hashline"
+  add_ext "$LOCAL_EXT_ROOT/pi-hashline-edit/index.ts"
 fi
 export PI_LOCAL_HASHLINE="$HASHLINE_ACTIVE"
 export PI_LOCAL_EDIT_MODE="$EDIT_MODE"
@@ -738,6 +757,9 @@ if [[ "$USE_GOAL_GATE" == "1" ]]; then
 fi
 if [[ "$USE_CRITIC" == "1" ]]; then
   add_ext "$REPO_DIR/extensions/local-critic.ts"
+fi
+if [[ "$USE_IMPECCABLE" == "1" ]]; then
+  add_ext "$REPO_DIR/extensions/impeccable-design-hook.ts"
 fi
 
 add_ext "$LOCAL_EXT_ROOT/pi-handoff/extensions/handoff.ts"
