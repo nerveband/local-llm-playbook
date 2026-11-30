@@ -451,10 +451,10 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
 
   print -u2 ""
   print -u2 "pi-local: choose local model"
-  print -u2 "  1) Inkling 2 Mini (Fast-Pi, fastest, port 18089)        [$INKLING_DEFAULT_STATUS]"
-  print -u2 "  2) Inkling 2 Mini + LoopCD (anti-loop, 0.8.4, 18089)   [$INKLING_LOOPCD_STATUS]"
-  print -u2 "  3) Ornith 1.5 35B-A3B (Splash, port 18092)             [$ORNITH_STATUS]"
-  print -u2 "  4) Surogate 3.7 Flash (Splash, port 18091)             [$SUROGATE_STATUS]"
+  print -u2 "  1) Inkling 2 Mini (Fast-Pi, fastest, port 18089)           [$INKLING_DEFAULT_STATUS]"
+  print -u2 "  2) Inkling 2 Mini + LoopCD (stubborn loops only, 18089)    [$INKLING_LOOPCD_STATUS]"
+  print -u2 "  3) Ornith 1.5 35B-A3B (Splash, port 18092)                 [$ORNITH_STATUS]"
+  print -u2 "  4) Surogate 3.7 Flash (Splash, port 18091)                 [$SUROGATE_STATUS]"
   print -u2 "  5) Stop all local models and exit"
   printf "Select [1-5] (default %s): " "$DEFAULT_CHOICE" >&2
 
