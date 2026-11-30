@@ -158,6 +158,174 @@ export function resolveSplashThinkingBudget(level: string | undefined): number |
   }
 }
 
+/** Resolve oMLX thinking_budget for Inkling (supported on vlm_mtp without BatchGenerator fallback). */
+export function resolveInklingThinkingBudget(
+  level: string | undefined,
+  envOverride?: string,
+): number | undefined {
+  const raw = (
+    envOverride !== undefined ? envOverride : process.env.PI_LOCAL_INKLING_THINKING_BUDGET ?? ""
+  )
+    .trim()
+    .toLowerCase();
+  if (raw === "0" || raw === "off" || raw === "false") {
+    return undefined;
+  }
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(256, Math.floor(parsed));
+    }
+  }
+  switch (String(level || "").trim().toLowerCase()) {
+    case "off":
+      return undefined;
+    case "minimal":
+      return 512;
+    case "low":
+      return 1024;
+    case "medium":
+      return 2048;
+    case "high":
+      return 3584;
+    case "xhigh":
+    case "max":
+      return 4096;
+    default:
+      return undefined;
+  }
+}
+
+/** Clamp thinking budget against max_tokens so thinking cannot consume 100% of a short budget. */
+export function clampThinkingBudgetToMaxTokens(
+  budget: number | undefined,
+  maxTokens: unknown,
+): number | undefined {
+  if (budget === undefined) return undefined;
+  if (typeof maxTokens !== "number" || !Number.isFinite(maxTokens) || maxTokens <= 0) {
+    return budget;
+  }
+  const headroomCap =
+    maxTokens < 512
+      ? Math.max(64, Math.floor(maxTokens * 0.5))
+      : Math.max(256, Math.floor(maxTokens * 0.65));
+  return Math.min(budget, headroomCap);
+}
+
+/** Bump temperature to 0.85 on the turn right after a loop signal when caller left temperature unset. */
+export function resolveRecoveryTemperature(
+  currentTemp: unknown,
+  signal: { kind?: string; ts?: number } | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  if (currentTemp !== undefined && currentTemp !== null) return undefined;
+  if (!signal || typeof signal.ts !== "number" || !Number.isFinite(signal.ts)) return undefined;
+  if (nowMs - signal.ts > 120_000) return undefined;
+  return 0.85;
+}
+
+/** Build 1-shot recovery sampling and tool-degradation overrides right after a loop signal. */
+export function resolveRecoveryOverrides(
+  origPayload: Record<string, unknown>,
+  signal: { kind?: string; ts?: number; forceTextExit?: boolean } | undefined,
+  nowMs = Date.now(),
+  envPresencePenalty?: string,
+): {
+  temperature?: number;
+  presence_penalty?: number;
+  tool_choice?: "none";
+  thinking_budget?: number;
+} | null {
+  if (!signal || typeof signal.ts !== "number" || !Number.isFinite(signal.ts)) return null;
+  if (nowMs - signal.ts > 120_000) return null;
+
+  const out: {
+    temperature?: number;
+    presence_penalty?: number;
+    tool_choice?: "none";
+    thinking_budget?: number;
+  } = {};
+  const temp = resolveRecoveryTemperature(origPayload.temperature, signal, nowMs);
+  if (temp !== undefined) {
+    out.temperature = temp;
+  }
+
+  const rawPres = (
+    envPresencePenalty !== undefined
+      ? envPresencePenalty
+      : process.env.PI_LOCAL_RECOVERY_PRESENCE_PENALTY ?? "0.6"
+  ).trim();
+  const parsedPres = Number(rawPres);
+  if (
+    Number.isFinite(parsedPres) &&
+    parsedPres > 0 &&
+    (origPayload.presence_penalty === undefined || origPayload.presence_penalty === null)
+  ) {
+    out.presence_penalty = parsedPres;
+  }
+
+  if (
+    signal.forceTextExit === true &&
+    Array.isArray(origPayload.tools) &&
+    origPayload.tools.length > 0
+  ) {
+    out.tool_choice = "none";
+  }
+
+  if (signal.kind === "thinking_loop" || signal.kind === "stream_thinking_loop") {
+    out.thinking_budget = 768;
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** Detect runaway repetition inside streaming thinking deltas before hitting max_tokens. */
+export function detectStreamingThinkingLoop(
+  buffer: string,
+): { tripped: boolean; repeats: number; snippet: string } {
+  const text = String(buffer || "");
+  if (text.length < 1600) {
+    return { tripped: false, repeats: 0, snippet: "" };
+  }
+  const win = text.slice(-6000);
+  const lineCounts = new Map<string, number>();
+  let maxCount = 0;
+  let maxSnippet = "";
+  for (const rawLine of win.split(/\r?\n/)) {
+    const norm = rawLine.trim().replace(/\s+/g, " ");
+    if (norm.length < 45) continue;
+    const next = (lineCounts.get(norm) ?? 0) + 1;
+    lineCounts.set(norm, next);
+    if (next > maxCount) {
+      maxCount = next;
+      maxSnippet = norm.slice(0, 120);
+    }
+  }
+  if (maxCount >= 4) {
+    return { tripped: true, repeats: maxCount, snippet: maxSnippet };
+  }
+
+  const compact = win.replace(/\s+/g, " ").trim();
+  if (compact.length >= 450) {
+    const end = Math.max(100, compact.length - 20);
+    const start = Math.max(0, end - 100);
+    const needle = compact.slice(start, end);
+    if (needle.length >= 90) {
+      let count = 0;
+      let idx = 0;
+      while ((idx = compact.indexOf(needle, idx)) !== -1) {
+        count += 1;
+        idx += Math.max(1, Math.floor(needle.length / 2));
+      }
+      if (count >= 4) {
+        return { tripped: true, repeats: count, snippet: needle.slice(0, 120) };
+      }
+    }
+  }
+
+  return { tripped: false, repeats: 0, snippet: "" };
+}
+
 const SPLASH_ADAPTIVE_LADDER: Record<number, readonly [number, number, number]> = {
   384: [384, 640, 1024],
   640: [640, 1024, 1536],
@@ -385,6 +553,10 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
   let warnedThinkingLeak = false;
   let consecutiveThinkingCapHits = 0;
   let lastSentThinkingBudget: number | null = null;
+  let turnThinkingBuffer = "";
+  let lastLoopCheckLen = 0;
+  let turnStreamLoopAborted = false;
+  let streamLoopAbortStreak = 0;
 
   function safeSetStatus(ctx: ExtensionContext | null, text: string | undefined): void {
     if (disposed || !ctx) return;
@@ -429,6 +601,9 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     recentEvents = [];
     activeToolNames = [];
     turnServerStats = null;
+    turnThinkingBuffer = "";
+    lastLoopCheckLen = 0;
+    turnStreamLoopAborted = false;
   }
 
   function computeRollingTps(now: number): number {
@@ -610,6 +785,10 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     warnedThinkingLeak = false;
     consecutiveThinkingCapHits = 0;
     lastSentThinkingBudget = null;
+    turnThinkingBuffer = "";
+    lastLoopCheckLen = 0;
+    turnStreamLoopAborted = false;
+    streamLoopAbortStreak = 0;
     safeSetStatus(ctx, "⚡ --");
   });
 
@@ -692,6 +871,64 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
         nextPayload.reasoning_effort = mapped;
         changed = true;
       }
+      const inklingBudget = resolveInklingThinkingBudget(effectiveLevel);
+      if (inklingBudget !== undefined) {
+        if (!isSplashBackend && nextPayload.thinking_budget === undefined) {
+          nextPayload.thinking_budget = inklingBudget;
+          lastSentThinkingBudget = inklingBudget;
+          changed = true;
+        } else if (isSplashBackend && nextPayload.thinking_token_budget === undefined) {
+          nextPayload.thinking_token_budget = inklingBudget;
+          lastSentThinkingBudget = inklingBudget;
+          changed = true;
+        }
+      }
+      if (!isSplashBackend) {
+        if (nextPayload.temperature === undefined) {
+          nextPayload.temperature = 0.7;
+          changed = true;
+        }
+        if (nextPayload.top_p === undefined) {
+          nextPayload.top_p = 1.0;
+          changed = true;
+        }
+        if (nextPayload.min_p === undefined) {
+          nextPayload.min_p = 0.05;
+          changed = true;
+        }
+      }
+    }
+
+    const gSignal = globalThis as typeof globalThis & {
+      __piLocalLoopRecoverySignal?: { kind?: string; ts?: number; forceTextExit?: boolean };
+    };
+    const loopSignal = gSignal.__piLocalLoopRecoverySignal;
+    const recovery = resolveRecoveryOverrides(payload, loopSignal);
+    if (recovery) {
+      if (recovery.temperature !== undefined) {
+        nextPayload.temperature = recovery.temperature;
+      }
+      if (recovery.presence_penalty !== undefined) {
+        nextPayload.presence_penalty = recovery.presence_penalty;
+      }
+      if (recovery.tool_choice !== undefined) {
+        nextPayload.tool_choice = recovery.tool_choice;
+      }
+      if (recovery.thinking_budget !== undefined && provider === "inkling-local") {
+        if (nextPayload.thinking_token_budget !== undefined) {
+          nextPayload.thinking_token_budget = recovery.thinking_budget;
+        } else {
+          nextPayload.thinking_budget = recovery.thinking_budget;
+        }
+        lastSentThinkingBudget = recovery.thinking_budget;
+      }
+      changed = true;
+      gSignal.__piLocalLoopRecoverySignal = undefined;
+      appendLocalTrace("local-omlx-meter", "loop_recovery_overrides", {
+        provider,
+        reason: loopSignal?.kind ?? "unknown",
+        ...recovery,
+      });
     }
 
     if (isSplashProvider(provider)) {
@@ -762,6 +999,27 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
       const capped = resolveLocalMaxTokens(nextPayload.max_tokens);
       if (capped !== undefined) {
         nextPayload.max_tokens = capped;
+        changed = true;
+      }
+    }
+
+    const effectiveMaxTokens = nextPayload.max_completion_tokens ?? nextPayload.max_tokens;
+    if (typeof nextPayload.thinking_budget === "number") {
+      const clamped = clampThinkingBudgetToMaxTokens(nextPayload.thinking_budget, effectiveMaxTokens);
+      if (clamped !== undefined && clamped !== nextPayload.thinking_budget) {
+        nextPayload.thinking_budget = clamped;
+        lastSentThinkingBudget = clamped;
+        changed = true;
+      }
+    }
+    if (typeof nextPayload.thinking_token_budget === "number") {
+      const clamped = clampThinkingBudgetToMaxTokens(
+        nextPayload.thinking_token_budget,
+        effectiveMaxTokens,
+      );
+      if (clamped !== undefined && clamped !== nextPayload.thinking_token_budget) {
+        nextPayload.thinking_token_budget = clamped;
+        lastSentThinkingBudget = clamped;
         changed = true;
       }
     }
@@ -838,12 +1096,47 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
       const partialUsageOut = (ame as { partial?: { usage?: { output?: number } } }).partial
         ?.usage?.output;
       let deltaTokens = 0;
+      const rawDelta = typeof (ame as { delta?: string }).delta === "string" ? (ame as { delta: string }).delta : "";
       if (typeof partialUsageOut === "number" && partialUsageOut > countedProviderOutput) {
         deltaTokens = partialUsageOut - countedProviderOutput;
         countedProviderOutput = partialUsageOut;
       } else {
-        const rawDelta = typeof (ame as { delta?: string }).delta === "string" ? (ame as { delta: string }).delta : "";
         deltaTokens = estimateDeltaTokens(rawDelta);
+      }
+
+      if (ame.type === "thinking_delta" && rawDelta) {
+        turnThinkingBuffer += rawDelta;
+        if (
+          !turnStreamLoopAborted &&
+          turnThinkingBuffer.length >= 1600 &&
+          turnThinkingBuffer.length - lastLoopCheckLen >= 350
+        ) {
+          lastLoopCheckLen = turnThinkingBuffer.length;
+          const loopCheck = detectStreamingThinkingLoop(turnThinkingBuffer);
+          if (loopCheck.tripped) {
+            turnStreamLoopAborted = true;
+            streamLoopAbortStreak += 1;
+            (
+              globalThis as typeof globalThis & {
+                __piLocalLoopRecoverySignal?: { kind: string; ts: number; forceTextExit?: boolean };
+              }
+            ).__piLocalLoopRecoverySignal = {
+              kind: "stream_thinking_loop",
+              ts: Date.now(),
+              forceTextExit: streamLoopAbortStreak >= 1,
+            };
+            appendLocalTrace("local-omlx-meter", "stream_thinking_loop_abort", {
+              provider: ctx.model?.provider,
+              repeats: loopCheck.repeats,
+              thinkingChars: turnThinkingBuffer.length,
+              streak: streamLoopAbortStreak,
+              snippet: loopCheck.snippet,
+            });
+            ctx.ui?.notify?.("Aborted runaway thinking loop mid-stream.", "warning");
+            (ctx as { abort?: () => void }).abort?.();
+            return;
+          }
+        }
       }
 
       if (deltaTokens > 0) {
@@ -1005,6 +1298,10 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     stopTicker();
   });
 
+  pi.on("input", () => {
+    streamLoopAbortStreak = 0;
+  });
+
   pi.on("agent_end", (_event, ctx) => {
     lastCtx = ctx;
     activeTurn = false;
@@ -1012,6 +1309,19 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     stopTicker();
     if (lastCompletedSummary) {
       safeSetStatus(ctx, lastCompletedSummary);
+    }
+    if (turnStreamLoopAborted) {
+      turnStreamLoopAborted = false;
+      if (streamLoopAbortStreak === 1) {
+        appendLocalTrace("local-omlx-meter", "stream_thinking_loop_recover", {
+          provider: ctx.model?.provider,
+          streak: streamLoopAbortStreak,
+        });
+        pi.sendUserMessage(
+          "Your previous reasoning looped mid-stream and was stopped early. Do not repeat prior reasoning or commands; summarize the exact verified state and any blocker concisely.",
+          { deliverAs: "followUp" },
+        );
+      }
     }
   });
 

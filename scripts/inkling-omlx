@@ -5,12 +5,58 @@ ROOT="/Users/nerveband/Documents/Codex/2026-11-21/files-pasted-by-the-user-find"
 LAB="$ROOT/work/lab"
 MODELS="/Volumes/Extreme SSD/Models/Inkling-2-Mini"
 SYSTEM_APP="/Applications/oMLX.app"
+OMLX_084_BIN="/Users/nerveband/.omlx/bin/omlx"
 DMG="$MODELS/hf-cache/oMLX-0.8.2-macos26-27.dmg"
 MOUNT="$ROOT/work/mount-omlx-live"
-STATE="$ROOT/work/inkling-omlx-live"
-PIDFILE="$STATE/server.pid"
-LOGFILE="$STATE/server.log"
+BASE_STATE="$ROOT/work/inkling-omlx-live"
 URL="http://127.0.0.1:18089"
+PORT="18089"
+
+resolve_target() {
+  local spec="${1:-${INKLING_WEIGHTS:-default}}"
+  RUNTIME="omlx-0.8.2-m1fast"
+  case "$spec" in
+    ""|default|fast-pi|unbound-v3|unbound-v3-fast-pi|unbound-v3-fast-pi-oq4e)
+      WEIGHTS="$MODELS/unbound-v3-fast-pi-oq4e"
+      STATE="$BASE_STATE-fast-pi"
+      ;;
+    loopcd|fast-pi-loopcd)
+      RUNTIME="omlx-0.8.4-loopcd"
+      WEIGHTS="$MODELS/unbound-v3-fast-pi-oq4e"
+      STATE="$BASE_STATE-fast-pi-loopcd"
+      ;;
+    *)
+      WEIGHTS="${spec:A}"
+      local slug="${${WEIGHTS:t}//[^A-Za-z0-9._-]/-}"
+      STATE="$BASE_STATE-$slug"
+      ;;
+  esac
+  PIDFILE="$STATE/server.pid"
+  LOGFILE="$STATE/server.log"
+}
+
+active_state_dir() {
+  local pf="" pid=""
+  for pf in "$BASE_STATE"/server.pid "$BASE_STATE"-*/server.pid(N); do
+    if [[ -f "$pf" ]]; then
+      pid=$(cat "$pf" 2>/dev/null || true)
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        print -r -- "${pf:h}"
+        return 0
+      fi
+    fi
+  done
+  print -r -- "$BASE_STATE-fast-pi"
+}
+
+active_weights_path() {
+  local st="" link=""
+  st=$(active_state_dir)
+  link="$st/state/models/inkling"
+  if [[ -L "$link" ]]; then
+    readlink "$link"
+  fi
+}
 
 is_serving() {
   curl -sf --max-time 2 "$URL/v1/models" 2>/dev/null | /opt/homebrew/bin/python3.12 -c '
@@ -34,24 +80,37 @@ cleanup_mount() {
 
 stop_server() {
   local pid=""
-  if [[ -f "$PIDFILE" ]]; then
-    pid=$(cat "$PIDFILE" 2>/dev/null || true)
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "$pid" 2>/dev/null || true
-      for _ in {1..30}; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.5
-      done
-      if kill -0 "$pid" 2>/dev/null; then
-        kill -KILL "$pid" 2>/dev/null || true
+  local pf=""
+  for pf in "$BASE_STATE"/server.pid "$BASE_STATE"-*/server.pid(N); do
+    if [[ -f "$pf" ]]; then
+      pid=$(cat "$pf" 2>/dev/null || true)
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _ in {1..30}; do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 0.5
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+          kill -KILL "$pid" 2>/dev/null || true
+        fi
       fi
+      rm -f "$pf"
     fi
-    rm -f "$PIDFILE"
-  fi
-  if pgrep -f -- "--base-path $STATE/state" >/dev/null 2>&1; then
-    pkill -TERM -f -- "--base-path $STATE/state" 2>/dev/null || true
+  done
+  if pgrep -f -- "--base-path $BASE_STATE" >/dev/null 2>&1; then
+    pkill -TERM -f -- "--base-path $BASE_STATE" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "--base-path $STATE/state" 2>/dev/null || true
+    pkill -KILL -f -- "--base-path $BASE_STATE" 2>/dev/null || true
+  fi
+  local port_pids=""
+  port_pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+  if [[ -n "$port_pids" ]]; then
+    print -r -- "$port_pids" | xargs kill -TERM 2>/dev/null || true
+    sleep 1
+    port_pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+    if [[ -n "$port_pids" ]]; then
+      print -r -- "$port_pids" | xargs kill -KILL 2>/dev/null || true
+    fi
   fi
   cleanup_mount
 }
@@ -72,25 +131,93 @@ resolve_app() {
   print -r -- "$MOUNT/oMLX.app"
 }
 
+prepare_loopcd_state() {
+  mkdir -p "$STATE/state/models" "$STATE/kv/kv"
+  ln -sfn "$WEIGHTS" "$STATE/state/models/inkling"
+  /opt/homebrew/bin/python3.12 - "$STATE/state" <<'PY'
+import json, sys
+from pathlib import Path
+
+state = Path(sys.argv[1])
+model_cfg = {
+    "version": 2,
+    "models": {
+        "inkling": {
+            "mtp_enabled": True,
+            "mtp_fixed_depth": 6,
+            "max_context_window": 131072,
+            "temperature": 0.7,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "presence_penalty": 0.0,
+            "loopcd_enabled": True,
+            "loopcd_skip_thinking": False,
+        }
+    },
+}
+(state / "model_settings.json").write_text(json.dumps(model_cfg, indent=2) + "\n")
+settings_cfg = {
+    "sampling": {
+        "temperature": 0.7,
+        "top_p": 1.0,
+        "repetition_penalty": 1.0,
+    }
+}
+(state / "settings.json").write_text(json.dumps(settings_cfg, indent=2) + "\n")
+PY
+}
+
 case "${1:-}" in
   start)
+    resolve_target "${2:-}"
+    if [[ ! -d "$WEIGHTS" ]]; then
+      print -u2 "Weights directory not found: $WEIGHTS"
+      exit 1
+    fi
     if is_serving; then
-      print "inkling-omlx is already running on $URL (oMLX 0.8.2, M1-fast v2 + suffix_policy + affine4)"
-      exit 0
+      current_state=$(active_state_dir)
+      current_w=$(active_weights_path || true)
+      if [[ "$current_state" == "$STATE" ]] && [[ -z "$current_w" || "$current_w" == "$WEIGHTS" ]]; then
+        print "inkling-omlx is already running on $URL (runtime=$RUNTIME, weights=${WEIGHTS:t})"
+        exit 0
+      fi
+      print "Switching inkling-omlx to runtime=$RUNTIME weights=${WEIGHTS:t}..."
     fi
     stop_server
     mkdir -p "$STATE"
-    APP_PATH=$(resolve_app)
-    nohup /opt/homebrew/bin/python3.12 -u "$LAB/serve_omlx.py" \
-      --app "$APP_PATH" \
-      --weights "$MODELS/omlx-oq4" \
-      --state "$STATE/state" \
-      --cache "$STATE/kv" \
-      --depth 6 --context 131072 --slots 1 --features sort32,caps,m1_attn,verify_compile,split_in_proj,skip_lm_head,fast_decode,fast_greedy,prefill_pad64,verify_flush,m1_qmv_moe,predraft_fix,dspark_2bit,draft4,fuse_draft_qkv,bounded_cache,bf16_loop_ctrl,prefill_fast,ttft_fixes,suffix_policy --affine4 \
-      --hot-cache-max-size 6GB --default-temp 0.6 --top-p 0.95 --repetition-penalty 1.0 \
-      >"$LOGFILE" 2>&1 </dev/null &!
-    pid=$!
-    print -r -- "$pid" >"$PIDFILE"
+    if [[ "$RUNTIME" == "omlx-0.8.4-loopcd" ]]; then
+      if [[ ! -x "$OMLX_084_BIN" ]]; then
+        print -u2 "oMLX 0.8.4 binary not found: $OMLX_084_BIN"
+        exit 1
+      fi
+      prepare_loopcd_state
+      OMLX_BASE_PATH="$STATE/state" HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
+        nohup "$OMLX_084_BIN" serve \
+          --base-path "$STATE/state" \
+          --model-dir "$STATE/state/models" \
+          --host 127.0.0.1 --port "$PORT" \
+          --max-concurrent-requests 1 --headless \
+          --paged-ssd-cache-dir "$STATE/kv/kv" \
+          --paged-ssd-cache-max-size 2GB \
+          --hot-cache-max-size 6GB \
+          >"$LOGFILE" 2>&1 </dev/null &!
+      pid=$!
+      print -r -- "$pid" >"$PIDFILE"
+      RUNTIME_LABEL="oMLX 0.8.4 LoopCD"
+    else
+      APP_PATH=$(resolve_app)
+      nohup /opt/homebrew/bin/python3.12 -u "$LAB/serve_omlx.py" \
+        --app "$APP_PATH" \
+        --weights "$WEIGHTS" \
+        --state "$STATE/state" \
+        --cache "$STATE/kv" \
+        --depth 6 --context 131072 --slots 1 --features sort32,caps,m1_attn,verify_compile,split_in_proj,skip_lm_head,fast_decode,fast_greedy,prefill_pad64,verify_flush,m1_qmv_moe,predraft_fix,dspark_2bit,draft4,fuse_draft_qkv,bounded_cache,bf16_loop_ctrl,prefill_fast,ttft_fixes,suffix_policy --affine4 \
+        --hot-cache-max-size 6GB --default-temp 0.7 --top-p 1.0 --repetition-penalty 1.0 \
+        >"$LOGFILE" 2>&1 </dev/null &!
+      pid=$!
+      print -r -- "$pid" >"$PIDFILE"
+      RUNTIME_LABEL="$APP_PATH"
+    fi
 
     ready=0
     for _ in {1..120}; do
@@ -113,26 +240,39 @@ case "${1:-}" in
       exit 1
     fi
 
-    print "Server is up on $URL (runtime: $APP_PATH); loading Inkling 2 Mini (affine4 M1-fast)..."
+    print "Server is up on $URL (runtime: $RUNTIME_LABEL, weights: ${WEIGHTS:t}); loading Inkling 2 Mini..."
     curl -sf --max-time 180 "$URL/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{"model":"inkling","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"temperature":0}' \
       >/dev/null
-    print "Ready and loaded: $URL (model: inkling, depth 6, context 131072, hot-cache 6GB)"
+    print "Ready and loaded: $URL (model: inkling, runtime: $RUNTIME, weights: ${WEIGHTS:t}, depth 6, context 131072, hot-cache 6GB, temp 0.7, top_p 1.0)"
     ;;
   stop)
     stop_server
     print "Stopped inkling-omlx on $URL"
     ;;
   status)
+    STATE=$(active_state_dir)
+    PIDFILE="$STATE/server.pid"
+    LOGFILE="$STATE/server.log"
     pid=""
     [[ -f "$PIDFILE" ]] && pid=$(cat "$PIDFILE" 2>/dev/null || true)
+    w=$(active_weights_path || true)
+    wname="${${w:-unknown}:t}"
+    rt="omlx-0.8.2-m1fast"
+    [[ "$STATE" == *"-loopcd" ]] && rt="omlx-0.8.4-loopcd"
     if is_serving; then
       loaded="not yet warmed"
-      if [[ -f "$LOGFILE" ]] && grep -q "BENCH affine expert conversion complete" "$LOGFILE"; then
+      if [[ "$rt" == "omlx-0.8.4-loopcd" ]]; then
+        if [[ -f "$LOGFILE" ]] && grep -q "LoopCD enabled=True" "$LOGFILE"; then
+          loaded="loaded and LoopCD-enabled"
+        elif [[ -f "$LOGFILE" ]] && grep -q "Loaded model: inkling" "$LOGFILE"; then
+          loaded="loaded"
+        fi
+      elif [[ -f "$LOGFILE" ]] && grep -q "BENCH affine expert conversion complete" "$LOGFILE"; then
         loaded="loaded and affine4-warmed"
       fi
-      print "running (pid=${pid:-unknown}, url=$URL, model=inkling, $loaded)"
+      print "running (pid=${pid:-unknown}, url=$URL, model=inkling, runtime=$rt, weights=$wname, $loaded)"
       exit 0
     fi
     print "stopped"
@@ -140,6 +280,8 @@ case "${1:-}" in
     ;;
   logs)
     shift || true
+    STATE=$(active_state_dir)
+    LOGFILE="$STATE/server.log"
     if [[ ! -f "$LOGFILE" ]]; then
       print -u2 "No log file at $LOGFILE"
       exit 1
@@ -150,7 +292,7 @@ case "${1:-}" in
     tail -n "${1:-50}" "$LOGFILE"
     ;;
   *)
-    print -u2 "Usage: inkling-omlx start | stop | status | logs [-f|lines]"
+    print -u2 "Usage: inkling-omlx start [default|fast-pi|loopcd|/path/to/weights] | stop | status | logs [-f|lines]"
     exit 2
     ;;
 esac

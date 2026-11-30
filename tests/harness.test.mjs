@@ -14,16 +14,20 @@ import {
   detectPiVerifyUiUsageTips,
   detectPrematureStop,
   detectStaleHtmlBundle,
+  detectThinkingRepetitionLoop,
   evaluateFileModifyChurn,
   evaluateLoopCircuitBreaker,
+  evaluateWindowedLoopBreaker,
   extractAgentBrowserSessions,
   extractBashInPlaceEditTarget,
   extractCliCommandFamily,
   extractPiVerifyUiVisualWarnings,
   findClosestEditLineHint,
   findRecentlyModifiedCodeFiles,
+  formatBlockedActionsNote,
   getEditToolExample,
   inspectJsonClusterSkew,
+  isClonedThinkingBlock,
   isHardBlockedHeredocCommand,
   isNoopShellCommand,
   isPythonPatchHeredoc,
@@ -36,18 +40,25 @@ import {
   repairEditArguments,
   repairMacOsTimeoutCommand,
   repairMisnamedCliToolCall,
+  shouldCancelThresholdCompactionDuringLoop,
   stripHeredocBodies,
+  summarizeCallSignature,
 } from "../extensions/local-context-guard.ts";
 import { evaluateVerifySpec, shouldSkipGoalGateRetry } from "../extensions/local-goal-gate.ts";
 import { parseCriticVerdict, collectCriticBundle, shouldSkipAutoCriticForProvider } from "../extensions/local-critic.ts";
 import {
+  clampThinkingBudgetToMaxTokens,
+  detectStreamingThinkingLoop,
   detectThinkingLeak,
   isSplashModelsResponse,
   isSplashProvider,
   resolveAdaptiveSplashThinkingBudget,
   resolveEscalatedThinkingLevel,
   resolveInklingReasoningEffort,
+  resolveInklingThinkingBudget,
   resolveLocalMaxTokens,
+  resolveRecoveryOverrides,
+  resolveRecoveryTemperature,
   resolveServerOrigin,
   resolveSplashThinkingBudget,
   shouldInjectExplicitThinkingOff,
@@ -1090,4 +1101,209 @@ test("pi-local auto-enables better-edit for Inkling with clean opt-out and hashl
   const inklingHashline = runPrint(["--inkling", "--hashline"]);
   assert.doesNotMatch(inklingHashline, /pi-better-edit\/dist\/index\.js/);
   assert.match(inklingHashline, /pi-hashline-edit\/index\.ts/);
+});
+
+test("anti-loop guards: thinking repetition, cloned thinking, windowed breaker, Inkling budget, recovery overrides, and stream abort", () => {
+  const repeatedLine = "Actually, I already tried that config token and the script returned the same error.";
+  const loopThinking = Array.from({ length: 6 }, () => repeatedLine).join("\n\n");
+  assert.equal(detectThinkingRepetitionLoop(loopThinking).repeated, true);
+  assert.ok(detectThinkingRepetitionLoop(loopThinking).repeats >= 4);
+
+  const normalThinking = [
+    "Step 1: inspect unlock_config.py to see how the build token is validated.",
+    "Step 2: check status.json and README.txt for any documented flags or env vars.",
+    "Step 3: verify whether config.json can be emitted with --dry-run or default args.",
+    "Step 4: summarize the exact blocker clearly so the user knows what token is missing.",
+  ].join("\n\n");
+  assert.equal(detectThinkingRepetitionLoop(normalThinking).repeated, false);
+
+  const longBlockA = "Checking local hardware state and reviewing previous notes. ".repeat(6);
+  const longBlockB = `${longBlockA.slice(0, -10)}different.`;
+  const distinctBlock = "Running a completely different verification step on the output file. ".repeat(6);
+  assert.equal(isClonedThinkingBlock(longBlockA, longBlockA), true);
+  assert.equal(isClonedThinkingBlock(longBlockA, longBlockB), true);
+  assert.equal(isClonedThinkingBlock(longBlockA, distinctBlock), false);
+  assert.equal(isClonedThinkingBlock("short", "short"), false);
+
+  assert.equal(evaluateWindowedLoopBreaker([true, false, true, false, true, false, true], 0, 4, 10), true);
+  assert.equal(evaluateWindowedLoopBreaker([true, false, true, false, true, false], 1, 4, 10), false);
+  assert.equal(evaluateWindowedLoopBreaker([false, false], 4, 4, 10), true);
+
+  assert.equal(
+    detectPrematureStop({
+      stopReason: "length",
+      toolCallCount: 0,
+      visibleText: "",
+      thinkingChars: 12000,
+      thinkingText: loopThinking,
+      hadToolCallsInSession: true,
+    }),
+    "thinking_loop_truncated",
+  );
+  assert.equal(
+    detectPrematureStop({
+      stopReason: "length",
+      toolCallCount: 0,
+      visibleText: "",
+      thinkingChars: 1200,
+      thinkingText: normalThinking,
+      hadToolCallsInSession: true,
+    }),
+    "length_truncated",
+  );
+
+  assert.equal(resolveInklingThinkingBudget("off", ""), undefined);
+  assert.equal(resolveInklingThinkingBudget("minimal", ""), 512);
+  assert.equal(resolveInklingThinkingBudget("low", ""), 1024);
+  assert.equal(resolveInklingThinkingBudget("medium", ""), 2048);
+  assert.equal(resolveInklingThinkingBudget("high", ""), 3584);
+  assert.equal(resolveInklingThinkingBudget("xhigh", ""), 4096);
+  assert.equal(resolveInklingThinkingBudget("medium", "1500"), 1500);
+  assert.equal(resolveInklingThinkingBudget("medium", "0"), undefined);
+  assert.equal(resolveInklingThinkingBudget("medium", "off"), undefined);
+
+  const now = 1_700_000_000_000;
+  assert.equal(resolveRecoveryTemperature(undefined, { kind: "loop_block", ts: now - 5_000 }, now), 0.85);
+  assert.equal(resolveRecoveryTemperature(0.4, { kind: "loop_block", ts: now - 5_000 }, now), undefined);
+  assert.equal(resolveRecoveryTemperature(undefined, { kind: "loop_block", ts: now - 130_000 }, now), undefined);
+
+  assert.deepEqual(
+    resolveRecoveryOverrides(
+      { tools: [{ name: "bash" }] },
+      { kind: "loop_block", ts: now - 1_000, forceTextExit: true },
+      now,
+      "0.6",
+    ),
+    { temperature: 0.85, presence_penalty: 0.6, tool_choice: "none" },
+  );
+  assert.deepEqual(
+    resolveRecoveryOverrides(
+      { temperature: 0.5, presence_penalty: 0.2, tools: [] },
+      { kind: "loop_block", ts: now - 1_000, forceTextExit: true },
+      now,
+      "0.6",
+    ),
+    null,
+  );
+  assert.equal(
+    resolveRecoveryOverrides({}, { kind: "loop_block", ts: now - 130_000 }, now, "0.6"),
+    null,
+  );
+
+  const streamLoop = Array.from(
+    { length: 22 },
+    () => "Let me re-check the exact same status file because maybe something changed in it.",
+  ).join("\n");
+  assert.equal(detectStreamingThinkingLoop(streamLoop).tripped, true);
+  assert.equal(detectStreamingThinkingLoop(normalThinking).tripped, false);
+
+  assert.equal(
+    summarizeCallSignature("bash", { command: "ls   -la  &&  cat notes.md", timeout: 30 }),
+    summarizeCallSignature("bash", { timeout: 30, command: "ls -la && cat notes.md" }),
+  );
+
+  assert.equal(clampThinkingBudgetToMaxTokens(2048, 1024), 665);
+  assert.equal(clampThinkingBudgetToMaxTokens(2048, 512), 332);
+  assert.equal(clampThinkingBudgetToMaxTokens(2048, 256), 128);
+  assert.equal(clampThinkingBudgetToMaxTokens(2048, 12288), 2048);
+
+  assert.deepEqual(
+    resolveRecoveryOverrides({}, { kind: "thinking_loop", ts: now - 1_000 }, now, "0.6"),
+    { temperature: 0.85, presence_penalty: 0.6, thinking_budget: 768 },
+  );
+  assert.deepEqual(
+    resolveRecoveryOverrides({}, { kind: "stream_thinking_loop", ts: now - 1_000 }, now, "0.6"),
+    { temperature: 0.85, presence_penalty: 0.6, thinking_budget: 768 },
+  );
+  assert.equal(
+    resolveRecoveryOverrides({}, { kind: "loop_block", ts: now - 1_000 }, now, "0.6")?.thinking_budget,
+    undefined,
+  );
+
+  assert.equal(shouldCancelThresholdCompactionDuringLoop("threshold", 1, 1), true);
+  assert.equal(shouldCancelThresholdCompactionDuringLoop("threshold", 1, 0), false);
+  assert.equal(shouldCancelThresholdCompactionDuringLoop("manual", 2, 2), false);
+  assert.equal(shouldCancelThresholdCompactionDuringLoop("overflow", 2, 2), false);
+
+  assert.equal(formatBlockedActionsNote([]), "");
+  assert.equal(
+    formatBlockedActionsNote(["a", "b", "a", "c", "d", "e", "f"]),
+    "Already failed or blocked (do not retry): a; b; c; d; e.",
+  );
+
+  const piLocalBin = path.join(REPO_DIR, "bin", "pi-local");
+  const loopcdCmd = execFileSync(piLocalBin, ["--no-autostart", "--print-cmd", "--loopcd"], {
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  assert.match(loopcdCmd, /--model inkling-local\/inkling/);
+});
+
+test("pi-local clean CLI: help, status, model flags, and picker selections", () => {
+  const piLocalBin = path.join(REPO_DIR, "bin", "pi-local");
+  const run = (args, input = undefined) =>
+    execFileSync(piLocalBin, args, {
+      encoding: "utf-8",
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+    });
+
+  const helpOut = run(["--help"]);
+  assert.match(helpOut, /Models & actions:/);
+  assert.match(helpOut, /Everyday options:/);
+  assert.match(helpOut, /Advanced:/);
+  assert.match(helpOut, /--status/);
+
+  const statusOut = run(["--status"]);
+  assert.match(statusOut, /pi-local status:/);
+  assert.match(statusOut, /inkling \(port 18089\):/);
+  assert.match(statusOut, /ornith-splash \(port 18092\):/);
+  assert.match(statusOut, /surogate \(port 18091\):/);
+  assert.match(statusOut, /oMLX desktop \(port 8000\):/);
+
+  const runPrint = (args, input = undefined) => run(["--no-autostart", "--print-cmd", ...args], input).replace(/\n$/, "");
+
+  const inklingCmd = runPrint(["--inkling"]);
+  assert.match(inklingCmd, /--model inkling-local\/inkling:medium/);
+  assert.match(inklingCmd, /--exclude-tools codemode/);
+  assert.doesNotMatch(inklingCmd, /\s$/);
+
+  assert.match(runPrint(["--loopcd"]), /--model inkling-local\/inkling:medium/);
+
+  const ornithCmd = runPrint(["--ornith"]);
+  assert.match(ornithCmd, /--model ornith-splash\/ornith:high/);
+  assert.match(ornithCmd, /pi-hashline-edit\/index\.ts/);
+
+  const ornithOmlxCmd = runPrint(["--ornith-omlx"]);
+  assert.match(ornithOmlxCmd, /--model omlx-local\/Ornith-1\.5-35B-A3B-Abliterated-MLX-4bit:high/);
+  assert.match(ornithOmlxCmd, /pi-hashline-edit\/index\.ts/);
+
+  const surogateCmd = runPrint(["--surogate"]);
+  assert.match(surogateCmd, /--model surogate-local\/surogate:high/);
+  assert.match(surogateCmd, /pi-hashline-edit\/index\.ts/);
+
+  const bareNoThinkCmd = runPrint(["--bare", "--no-think"]);
+  assert.match(bareNoThinkCmd, /--no-context-files/);
+  assert.match(bareNoThinkCmd, /--model inkling-local\/inkling:off/);
+
+  const strippedCmd = runPrint([
+    "--inkling",
+    "--codemode",
+    "--no-rules",
+    "--no-phase-tool",
+    "--no-context-guard",
+    "--no-goal-gate",
+    "--no-critic",
+    "--no-impeccable",
+  ]);
+  assert.doesNotMatch(strippedCmd, /--exclude-tools codemode/);
+  assert.doesNotMatch(strippedCmd, /local-lean-rules\.md/);
+  assert.doesNotMatch(strippedCmd, /local-context-guard\.ts/);
+
+  assert.match(runPrint(["--stop-all"]), /^stop-all: would stop/);
+
+  assert.match(runPrint(["--pick"], "2\n"), /--model inkling-local\/inkling:medium/);
+  assert.match(runPrint(["--pick"], "3\n"), /--model ornith-splash\/ornith:high/);
+  assert.match(runPrint(["--pick"], "4\n"), /--model surogate-local\/surogate:high/);
+  assert.match(runPrint(["--pick"], "5\n"), /^stop-all: would stop/);
 });

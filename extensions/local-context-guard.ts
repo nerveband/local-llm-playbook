@@ -143,10 +143,19 @@ function trimWithHeadAndTail(
   };
 }
 
-function summarizeCallSignature(toolName: string, input: Record<string, unknown> | undefined): string {
+export function summarizeCallSignature(toolName: string, input: Record<string, unknown> | undefined): string {
   if (!input) return toolName;
   try {
-    const hash = crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16);
+    const normalized: Record<string, unknown> = {};
+    for (const key of Object.keys(input).sort()) {
+      const val = input[key];
+      if (toolName === "bash" && key === "command" && typeof val === "string") {
+        normalized[key] = val.trim().replace(/\s+/g, " ");
+      } else {
+        normalized[key] = val;
+      }
+    }
+    const hash = crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex").slice(0, 16);
     return `${toolName}:${hash}`;
   } catch {
     return toolName;
@@ -310,6 +319,107 @@ export function evaluateLoopCircuitBreaker(streak: number, limit = LOOP_CIRCUIT_
   return limit > 0 && streak >= limit;
 }
 
+/** Return true when either consecutive or windowed loop blocks hit the breaker threshold. */
+export function evaluateWindowedLoopBreaker(
+  recentBlockFlags: readonly boolean[],
+  consecutive: number,
+  limit = LOOP_CIRCUIT_BREAKER_LIMIT,
+  windowSize = 10,
+): boolean {
+  if (limit <= 0) return false;
+  if (consecutive >= limit) return true;
+  const recentHits = recentBlockFlags.slice(-windowSize).filter(Boolean).length;
+  return recentHits >= limit;
+}
+
+/** Detect repeated reasoning paragraphs or chunks inside a thinking block. */
+export function detectThinkingRepetitionLoop(
+  thinkingText: string,
+): { repeated: boolean; repeats: number; snippet: string } {
+  const text = String(thinkingText || "");
+  if (text.length < 400) {
+    return { repeated: false, repeats: 0, snippet: "" };
+  }
+  const lineCounts = new Map<string, number>();
+  let maxCount = 0;
+  let maxSnippet = "";
+  for (const rawLine of text.split(/\r?\n/)) {
+    const norm = rawLine.trim().replace(/\s+/g, " ");
+    if (norm.length < 40) continue;
+    const next = (lineCounts.get(norm) ?? 0) + 1;
+    lineCounts.set(norm, next);
+    if (next > maxCount) {
+      maxCount = next;
+      maxSnippet = norm.slice(0, 120);
+    }
+  }
+  if (maxCount >= 4) {
+    return { repeated: true, repeats: maxCount, snippet: maxSnippet };
+  }
+
+  const tail = text.slice(-8000).replace(/\s+/g, " ").trim();
+  if (tail.length >= 400) {
+    const chunkCounts = new Map<string, number>();
+    for (let i = 0; i + 100 <= tail.length; i += 50) {
+      const chunk = tail.slice(i, i + 100);
+      const next = (chunkCounts.get(chunk) ?? 0) + 1;
+      chunkCounts.set(chunk, next);
+      if (next > maxCount) {
+        maxCount = next;
+        maxSnippet = chunk.slice(0, 120);
+      }
+    }
+    if (maxCount >= 4) {
+      return { repeated: true, repeats: maxCount, snippet: maxSnippet };
+    }
+  }
+
+  return { repeated: false, repeats: 0, snippet: "" };
+}
+
+/** Return true when two consecutive thinking blocks are byte-identical or share >= 85% prefix. */
+export function isClonedThinkingBlock(prevThinking: string, currThinking: string): boolean {
+  const a = String(prevThinking || "").trim().replace(/\s+/g, " ");
+  const b = String(currThinking || "").trim().replace(/\s+/g, " ");
+  if (a.length < 200 || b.length < 200) return false;
+  if (a === b) return true;
+  const minLen = Math.min(a.length, b.length);
+  const maxLen = Math.max(a.length, b.length);
+  if (minLen / maxLen < 0.85) return false;
+  let common = 0;
+  while (common < minLen && a.charCodeAt(common) === b.charCodeAt(common)) {
+    common += 1;
+  }
+  return common >= Math.floor(minLen * 0.85);
+}
+
+/** Cancel threshold-triggered compaction if a thinking loop already triggered a prior compaction without progress. */
+export function shouldCancelThresholdCompactionDuringLoop(
+  reason: string | undefined,
+  recentThinkingLoopCount: number,
+  compactionsSinceProgress: number,
+): boolean {
+  return (
+    String(reason || "").trim().toLowerCase() === "threshold" &&
+    recentThinkingLoopCount >= 1 &&
+    compactionsSinceProgress >= 1
+  );
+}
+
+/** Format up to 5 recent failed or blocked actions into a compact graveyard reminder. */
+export function formatBlockedActionsNote(actions: readonly string[]): string {
+  const unique: string[] = [];
+  for (const raw of actions) {
+    const clean = String(raw || "").trim().replace(/\s+/g, " ").slice(0, 80);
+    if (clean && !unique.includes(clean)) {
+      unique.push(clean);
+      if (unique.length >= 5) break;
+    }
+  }
+  if (unique.length === 0) return "";
+  return `Already failed or blocked (do not retry): ${unique.join("; ")}.`;
+}
+
 const MODIFIED_CODE_SKIP_RE = /^(?:node_modules|\.git|__pycache__|output|DataExport)/i;
 const CODE_OR_UI_EXT_RE = /\.(?:py|js|mjs|cjs|ts|css|html?)$/i;
 
@@ -404,16 +514,24 @@ export interface AssistantTurnSnapshot {
   toolCallCount: number;
   visibleText: string;
   thinkingChars: number;
+  thinkingText?: string;
   hadToolCallsInSession: boolean;
 }
 
-/** Detect when a local model stops mid-task (length-truncated call, blank output after thinking, or announced intent). */
+/** Detect when a local model stops mid-task (thinking loop, length-truncated call, blank output after thinking, or announced intent). */
 export function detectPrematureStop(
   snapshot: AssistantTurnSnapshot,
-): "length_truncated" | "empty_after_thinking" | "announced_intent" | null {
+): "thinking_loop_truncated" | "length_truncated" | "empty_after_thinking" | "announced_intent" | null {
   if (!snapshot.hadToolCallsInSession || snapshot.toolCallCount > 0) return null;
   const stop = String(snapshot.stopReason || "").toLowerCase();
   if (stop === "length") {
+    if (
+      snapshot.visibleText.trim().length === 0 &&
+      (snapshot.thinkingChars >= 8000 ||
+        (snapshot.thinkingText && detectThinkingRepetitionLoop(snapshot.thinkingText).repeated))
+    ) {
+      return "thinking_loop_truncated";
+    }
     return "length_truncated";
   }
   if (stop !== "stop") return null;
@@ -1671,6 +1789,10 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
   let piVerifyUiRan = false;
   let hadToolCallsInSession = false;
   let consecutivePrematureRetries = 0;
+  let consecutiveThinkingLoopRetries = 0;
+  let compactionsSinceProgress = 0;
+  let lastAssistantThinking = "";
+  let clonedThinkingStreak = 0;
   let lastUiSourceEdit: { file: string; mtimeMs: number } | null = null;
   let lastAssistantSnapshot: Omit<AssistantTurnSnapshot, "hadToolCallsInSession"> | null = null;
   const bashStartTimes = new Map<string, number>();
@@ -1681,8 +1803,37 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
   const cliFamilyCounts = new Map<string, number>();
   const errorClassCounts = new Map<string, number>();
   const recentCallSignatures: string[] = [];
+  const recentToolBlockFlags: boolean[] = [];
+  const seenReadOnlySigs = new Set<string>();
+  const recentFailedActions: string[] = [];
   const workspaceScratchFiles = new Set<string>();
   const openBrowserSessions = new Set<string>();
+
+  function recordFailedAction(label: string): void {
+    const clean = String(label || "").trim().replace(/\s+/g, " ").slice(0, 80);
+    if (!clean) return;
+    const idx = recentFailedActions.indexOf(clean);
+    if (idx !== -1) recentFailedActions.splice(idx, 1);
+    recentFailedActions.push(clean);
+    if (recentFailedActions.length > 6) {
+      recentFailedActions.shift();
+    }
+  }
+
+  function pushToolBlockFlag(blocked: boolean): void {
+    recentToolBlockFlags.push(blocked);
+    if (recentToolBlockFlags.length > 10) {
+      recentToolBlockFlags.shift();
+    }
+  }
+
+  function setLoopRecoverySignal(kind: string, forceTextExit = false): void {
+    (
+      globalThis as typeof globalThis & {
+        __piLocalLoopRecoverySignal?: { kind: string; ts: number; forceTextExit?: boolean };
+      }
+    ).__piLocalLoopRecoverySignal = { kind, ts: Date.now(), forceTextExit };
+  }
 
   function resetAllCounters(): void {
     consecutiveErrors = 0;
@@ -1690,6 +1841,9 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     lastCallSignature = "";
     consecutiveSameCall = 0;
     recentCallSignatures.length = 0;
+    recentToolBlockFlags.length = 0;
+    seenReadOnlySigs.clear();
+    recentFailedActions.length = 0;
     consecutivePythonProbes = 0;
     consecutiveShellReadProbes = 0;
     consecutiveVerifyScriptErrors = 0;
@@ -1701,7 +1855,13 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     consecutiveLoopBlocks = 0;
     piVerifyUiRan = false;
     (globalThis as typeof globalThis & { __piLocalCircuitBreakerTripped?: boolean }).__piLocalCircuitBreakerTripped = false;
+    (globalThis as typeof globalThis & { __piLocalLoopRecoverySignal?: unknown }).__piLocalLoopRecoverySignal =
+      undefined;
     consecutivePrematureRetries = 0;
+    consecutiveThinkingLoopRetries = 0;
+    compactionsSinceProgress = 0;
+    lastAssistantThinking = "";
+    clonedThinkingStreak = 0;
     lastUiSourceEdit = null;
     lastAssistantSnapshot = null;
     bashStartTimes.clear();
@@ -1721,11 +1881,16 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     reason: string,
   ): { block: true; reason: string } {
     consecutiveLoopBlocks += 1;
+    pushToolBlockFlag(true);
+    recordFailedAction(`${traceEvent}${details.tool ? `:${String(details.tool)}` : ""}`);
+    const windowHits = recentToolBlockFlags.filter(Boolean).length;
     appendLocalTrace("local-context-guard", traceEvent, details);
-    if (evaluateLoopCircuitBreaker(consecutiveLoopBlocks)) {
+    if (evaluateWindowedLoopBreaker(recentToolBlockFlags, consecutiveLoopBlocks)) {
+      setLoopRecoverySignal("loop_block", false);
       (globalThis as typeof globalThis & { __piLocalCircuitBreakerTripped?: boolean }).__piLocalCircuitBreakerTripped = true;
       appendLocalTrace("local-context-guard", "loop_circuit_breaker", {
         streak: consecutiveLoopBlocks,
+        windowHits,
         trigger: traceEvent,
       });
       ctx?.ui?.notify?.(
@@ -1739,6 +1904,11 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
           "Loop circuit breaker tripped after repeated blocked loop calls. Stopping this runaway turn so the user can steer or reset context with /new.",
       };
     }
+    const nearLimit =
+      LOOP_CIRCUIT_BREAKER_LIMIT > 1 &&
+      (consecutiveLoopBlocks === LOOP_CIRCUIT_BREAKER_LIMIT - 1 ||
+        windowHits === LOOP_CIRCUIT_BREAKER_LIMIT - 1);
+    setLoopRecoverySignal("loop_block", nearLimit);
     return { block: true, reason };
   }
 
@@ -1760,6 +1930,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     let repaired = false;
     let toolCallCount = 0;
     let thinkingChars = 0;
+    const thinkingParts: string[] = [];
     const textParts: string[] = [];
 
     for (const part of msg.content) {
@@ -1767,6 +1938,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       const item = part as { type?: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
       if (item.type === "thinking" && typeof item.thinking === "string") {
         thinkingChars += item.thinking.length;
+        thinkingParts.push(item.thinking);
         continue;
       }
       if (item.type === "text" && typeof item.text === "string") {
@@ -1799,11 +1971,42 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       }
     }
 
+    const visibleText = textParts.join("\n");
+    const currThinking = thinkingParts.join("\n");
+
+    if (currThinking.length >= 200 && isClonedThinkingBlock(lastAssistantThinking, currThinking)) {
+      clonedThinkingStreak += 1;
+      setLoopRecoverySignal("cloned_thinking", clonedThinkingStreak === 2);
+      appendLocalTrace("local-context-guard", "cloned_thinking_detected", {
+        streak: clonedThinkingStreak,
+        chars: currThinking.length,
+      });
+      if (clonedThinkingStreak >= 3) {
+        (globalThis as typeof globalThis & { __piLocalCircuitBreakerTripped?: boolean }).__piLocalCircuitBreakerTripped = true;
+        appendLocalTrace("local-context-guard", "cloned_thinking_circuit_breaker", {
+          streak: clonedThinkingStreak,
+        });
+        ctx?.ui?.notify?.(
+          `Loop circuit breaker tripped after ${clonedThinkingStreak} cloned thinking blocks. Aborting runaway turn.`,
+          "warning",
+        );
+        ctx?.abort?.();
+      }
+    } else if (currThinking.length > 0) {
+      clonedThinkingStreak = 0;
+      lastAssistantThinking = currThinking;
+    }
+
+    if (msg.stopReason === "stop" && visibleText.trim().length > 0 && toolCallCount === 0) {
+      consecutiveThinkingLoopRetries = 0;
+    }
+
     lastAssistantSnapshot = {
       stopReason: msg.stopReason,
       toolCallCount,
-      visibleText: textParts.join("\n"),
+      visibleText,
       thinkingChars,
+      thinkingText: currThinking,
     };
 
     return repaired ? { message: event.message as any } : undefined;
@@ -1812,7 +2015,6 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
   pi.on("tool_call", (event, ctx) => {
     const toolName = String(event.toolName || "");
     hadToolCallsInSession = true;
-    consecutivePrematureRetries = 0;
     if (toolName === "phase_handoff") {
       return;
     }
@@ -1855,13 +2057,14 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       const targetPath = String(input?.path ?? input?.file_path ?? input?.file ?? "");
       const churnBlock = checkFileChurnBlock(fileModifyCounts, targetPath);
       if (churnBlock) {
-        appendLocalTrace("local-context-guard", "file_churn_blocked", churnBlock);
-        return {
-          block: true,
-          reason: churnBlock.isVerifyHelper
+        return handleLoopBlock(
+          ctx,
+          "file_churn_blocked",
+          churnBlock,
+          churnBlock.isVerifyHelper
             ? `Churn guard: modified verification helper '${path.basename(churnBlock.path)}' ${churnBlock.count} times (limit ${churnBlock.limit}). Stop rewriting the test script: read and fix the underlying app/UI deliverable directly, or move to the next deliverable.`
             : `Churn guard: modified '${path.basename(churnBlock.path)}' ${churnBlock.count} times in one session (limit ${churnBlock.limit}). Step back, record status in notes.md, and advance to the next deliverable or handoff.`,
-        };
+        );
       }
       if (targetPath && ctx?.cwd) {
         baselineLintCounts.set(callId, lintFileIssues(targetPath, ctx.cwd).lintErrors.length);
@@ -1929,6 +2132,15 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     }
 
     if (isTmpScratchScriptWrite(toolName, input)) {
+      if (consecutiveSameCall >= 2) {
+        return handleLoopBlock(
+          ctx,
+          "tmp_scratch_loop_blocked",
+          { tool: toolName, streak: consecutiveSameCall },
+          "Local tool guard: do not write scratch scripts into /tmp. Write files in the current working directory with write(path, content) (for UI checks, e.g. write('check_ui.js', ...) and run `pi-verify-ui --dom /ABS/PATH/file.html --eval-js check_ui.js`).",
+        );
+      }
+      pushToolBlockFlag(true);
       return {
         block: true,
         reason:
@@ -1967,22 +2179,25 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
         };
       }
       if (consecutivePythonProbes >= HARD_PYTHON_PROBE_STREAK) {
-        return {
-          block: true,
-          reason:
-            "Local tool guard: blocked excessive consecutive inline python3 -c probes. Stop exploratory probing and write your next workspace deliverable (.py script or notes.md) using write(path, content).",
-        };
+        return handleLoopBlock(
+          ctx,
+          "python_probe_loop_blocked",
+          { streak: consecutivePythonProbes },
+          "Local tool guard: blocked excessive consecutive inline python3 -c probes. Stop exploratory probing and write your next workspace deliverable (.py script or notes.md) using write(path, content).",
+        );
       }
     }
 
     if (isHardBlockedHeredocCommand(toolName, input)) {
       if (consecutiveSameCall >= 2) {
-        return {
-          block: true,
-          reason:
-            `Loop guard + heredoc guard: you already tried this blocked heredoc. Stop calling bash for this write. Call edit(${getEditToolExample()}) to update an existing file or write(path, content) for a new file.`,
-        };
+        return handleLoopBlock(
+          ctx,
+          "heredoc_loop_blocked",
+          { streak: consecutiveSameCall },
+          `Loop guard + heredoc guard: you already tried this blocked heredoc. Stop calling bash for this write. Call edit(${getEditToolExample()}) to update an existing file or write(path, content) for a new file.`,
+        );
       }
+      pushToolBlockFlag(true);
       return {
         block: true,
         reason:
@@ -1990,9 +2205,23 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       };
     }
 
+    consecutivePrematureRetries = 0;
+    consecutiveThinkingLoopRetries = 0;
+    pushToolBlockFlag(false);
     if (pendingCallSig) {
-      consecutiveLoopBlocks = 0;
-      (globalThis as typeof globalThis & { __piLocalCircuitBreakerTripped?: boolean }).__piLocalCircuitBreakerTripped = false;
+      const isMutationTool =
+        toolName === "write" || toolName === "edit" || toolName === "python" || toolName === "code";
+      const isNewReadOnlyCall = !seenReadOnlySigs.has(pendingCallSig);
+      if (isMutationTool || isNewReadOnlyCall) {
+        consecutiveLoopBlocks = 0;
+        (globalThis as typeof globalThis & { __piLocalCircuitBreakerTripped?: boolean }).__piLocalCircuitBreakerTripped = false;
+      }
+      if (isMutationTool) {
+        compactionsSinceProgress = 0;
+      }
+      if (!isMutationTool) {
+        seenReadOnlySigs.add(pendingCallSig);
+      }
       recentCallSignatures.push(pendingCallSig);
       if (recentCallSignatures.length > 24) {
         recentCallSignatures.shift();
@@ -2102,6 +2331,13 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       consecutiveErrors += 1;
       updateEscalationSignal("error");
       appendLocalTrace("local-context-guard", "tool_error", { tool: toolName, streak: consecutiveErrors });
+      const errCmd =
+        toolName === "bash" && typeof event.input?.command === "string"
+          ? event.input.command.trim().slice(0, 50)
+          : String(event.input?.path ?? event.input?.file_path ?? "");
+      if (consecutiveErrors >= 2 || errCmd) {
+        recordFailedAction(`${toolName}${errCmd ? `(${errCmd})` : ""}`);
+      }
       const sig = summarizeCallSignature(toolName, event.input);
       const repeatedExact = sig === lastErrorSignature;
       lastErrorSignature = sig;
@@ -2575,7 +2811,41 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
       ...lastAssistantSnapshot,
       hadToolCallsInSession,
     });
-    if (!reason || consecutivePrematureRetries >= MAX_PREMATURE_RETRIES) return;
+    if (!reason) return;
+
+    if (reason === "thinking_loop_truncated") {
+      setLoopRecoverySignal("thinking_loop");
+      if (consecutiveThinkingLoopRetries >= 1) {
+        appendLocalTrace("local-context-guard", "thinking_loop_stopped", {
+          retries: consecutiveThinkingLoopRetries,
+        });
+        ctx.ui?.notify?.(
+          "Stopped auto-retry after repeated thinking loop truncation.",
+          "warning",
+        );
+        return;
+      }
+      consecutiveThinkingLoopRetries += 1;
+      appendLocalTrace("local-context-guard", "premature_stop", {
+        reason,
+        retry: consecutiveThinkingLoopRetries,
+      });
+      ctx.ui?.notify?.(
+        "Thinking loop hit token cap; steering once with elevated temperature...",
+        "warning",
+      );
+      const graveyard = formatBlockedActionsNote(recentFailedActions);
+      const steerMsg = [
+        "Your previous reasoning looped until the token cap without producing a tool call or final answer. Stop re-evaluating already-tested hypotheses and do not repeat prior commands. Either run one genuinely new check or concisely report the exact blocker and what input is needed from the user.",
+        graveyard,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      pi.sendUserMessage(steerMsg, { deliverAs: "followUp" });
+      return;
+    }
+
+    if (consecutivePrematureRetries >= MAX_PREMATURE_RETRIES) return;
 
     consecutivePrematureRetries += 1;
     appendLocalTrace("local-context-guard", "premature_stop", { reason, retry: consecutivePrematureRetries });
@@ -2589,6 +2859,27 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
         : "You stopped mid-task without calling a tool or finishing your response. Continue immediately: execute your next tool call, verify all deliverables, and write your final summary only when everything is complete.",
       { deliverAs: "followUp" },
     );
+  });
+
+  pi.on("session_before_compact", (event) => {
+    if (
+      shouldCancelThresholdCompactionDuringLoop(
+        event.reason,
+        consecutiveThinkingLoopRetries,
+        compactionsSinceProgress,
+      )
+    ) {
+      appendLocalTrace("local-context-guard", "compaction_loop_guard_cancelled", {
+        reason: event.reason,
+        thinkingLoopRetries: consecutiveThinkingLoopRetries,
+        compactionsSinceProgress,
+      });
+      return { cancel: true };
+    }
+  });
+
+  pi.on("session_compact", () => {
+    compactionsSinceProgress += 1;
   });
 
   pi.on("session_shutdown", () => {
