@@ -17,6 +17,7 @@ function resolveCriticEndpoint(ctx: ExtensionContext): { url: string; model: str
     if (provider === "inkling-local") baseUrl = "http://127.0.0.1:18089/v1";
     else if (provider === "surogate-local") baseUrl = "http://127.0.0.1:18091/v1";
     else if (provider === "ornith-splash") baseUrl = "http://127.0.0.1:18092/v1";
+    else if (provider === "qwen4-splash") baseUrl = "http://127.0.0.1:18093/v1";
     else if (provider === "omlx-local" || provider === "omlx") baseUrl = "http://127.0.0.1:8000/v1";
   }
   if (!baseUrl || !id) return null;
@@ -190,6 +191,10 @@ async function runFreshCritic(ctx: ExtensionContext, focus: string): Promise<{ p
   };
   if (ep.provider === "inkling-local") {
     body.reasoning_effort = "low";
+  } else if (ep.provider === "qwen4-splash") {
+    body.reasoning_effort = "none";
+    body.chat_template_kwargs = { enable_thinking: false, preserve_thinking: false };
+    body.top_k = 20;
   } else if (ep.provider === "surogate-local" || ep.provider === "ornith-splash") {
     body.chat_template_kwargs = { enable_thinking: false, preserve_thinking: false };
     body.thinking_token_budget = 256;

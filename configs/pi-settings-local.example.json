@@ -1,11 +1,16 @@
 {
   "modelThinkingLevels": {
+    "qwen4-splash/qwen4": "high",
     "inkling-local/inkling": "medium",
     "omlx-local/Ornith-1.5-35B-A3B-Abliterated-MLX-4bit": "high",
     "surogate-local/surogate": "high"
   },
   "compaction": {
     "modelOverrides": {
+      "qwen4-splash/qwen4": {
+        "reserveTokens": 36864,
+        "keepRecentTokens": 12000
+      },
       "inkling-local/inkling": {
         "reserveTokens": 36864,
         "keepRecentTokens": 12000

@@ -1,0 +1,193 @@
+#!/bin/zsh
+set -eu
+
+STATE="$HOME/.local/state/qwen4-splash"
+PIDFILE="$STATE/server.pid"
+LOGFILE="$STATE/server.log"
+SPLASH_BIN="${QWEN4_SPLASH_BIN:-/opt/homebrew/bin/splash-m1}"
+MODEL_ID="mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+MODEL_DIR="${QWEN4_MODEL_DIR:-/Volumes/Extreme SSD/Models/omlx-models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp}"
+DRAFT_DIR="${QWEN4_DRAFT_DIR:-/Volumes/Extreme SSD/Models/omlx-models/RadixArk/Qwen4-35B-A3B-Dflash2}"
+PORT="18093"
+URL="http://127.0.0.1:$PORT"
+CONTEXT="${QWEN4_MAX_CONTEXT:-131072}"
+PLE_MEMORY="${QWEN4_PLE_MEMORY:-2G}"
+WEIGHTS_MODE="${QWEN4_WEIGHTS:-auto}"
+VERIFY_ROWS="${QWEN4_VERIFY_ROWS:-auto}"
+KV_FORMAT="${QWEN4_KV_FORMAT:-int8}"
+STATE_FORMAT="${QWEN4_STATE_FORMAT:-bf16}"
+PREFILL_MODE="${QWEN4_PREFILL_MODE:-full}"
+THINK_BUDGET="${QWEN4_THINKING_BUDGET:-2048}"
+THINK_END_TEXT=$'\nPlan is complete. Emit the next tool call or final answer directly now.\n</think>'
+
+is_serving() {
+  curl -sf --max-time 2 "$URL/v1/models" 2>/dev/null | /opt/homebrew/bin/python3.12 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    sys.exit(0 if any(m.get("id") == "qwen4" for m in data.get("data", [])) else 1)
+except Exception:
+    sys.exit(1)
+'
+}
+
+stop_server() {
+  local pid=""
+  if [[ -f "$PIDFILE" ]]; then
+    pid=$(cat "$PIDFILE" 2>/dev/null || true)
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      for _ in {1..30}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$PIDFILE"
+  fi
+  if pgrep -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" >/dev/null 2>&1; then
+    pkill -TERM -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" 2>/dev/null || true
+    sleep 1
+    pkill -KILL -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" 2>/dev/null || true
+  fi
+  local port_pids=""
+  port_pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+  if [[ -n "$port_pids" ]]; then
+    print -r -- "$port_pids" | xargs kill -TERM 2>/dev/null || true
+    sleep 1
+    port_pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
+    if [[ -n "$port_pids" ]]; then
+      print -r -- "$port_pids" | xargs kill -KILL 2>/dev/null || true
+    fi
+  fi
+}
+
+case "${1:-}" in
+  start)
+    if [[ ! -x "$SPLASH_BIN" ]]; then
+      if command -v splash-m1 >/dev/null 2>&1; then
+        SPLASH_BIN=$(command -v splash-m1)
+      else
+        print -u2 "Error: splash-m1 binary not found at $SPLASH_BIN"
+        exit 1
+      fi
+    fi
+    if [[ ! -d "$MODEL_DIR" ]]; then
+      print -u2 "Error: Qwen4 model directory not found at $MODEL_DIR (connect Extreme SSD)"
+      exit 1
+    fi
+    if [[ ! -f "$MODEL_DIR/tokenizer-compat/tokenizer.json" && ! -f "$MODEL_DIR/tokenizer.json" ]]; then
+      print -u2 "Error: Qwen4 tokenizer.json not found under $MODEL_DIR/tokenizer-compat"
+      exit 1
+    fi
+    if [[ ! -d "$DRAFT_DIR" ]]; then
+      print -u2 "Error: DFlash2 draft directory not found at $DRAFT_DIR (connect Extreme SSD)"
+      exit 1
+    fi
+    if is_serving; then
+      print "qwen4-splash is already running on $URL (128K, PLE cache=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, verify=$VERIFY_ROWS)"
+      exit 0
+    fi
+    stop_server
+    mkdir -p "$STATE"
+
+    CMD=(
+      "$SPLASH_BIN"
+      serve
+      --model "$MODEL_ID"
+      --model-dir "$MODEL_DIR"
+      --draft-model "$DRAFT_DIR"
+      --served-model-name qwen4
+      --announce-served-name
+      --offline
+      --host 127.0.0.1
+      --port "$PORT"
+      --no-webui
+      --idle-release off
+      --max-cache-disk 0
+      --max-context "$CONTEXT"
+      --max-concurrent-requests 1
+      --ple-memory "$PLE_MEMORY"
+      --expert-memory off
+      --language-only
+      --weights "$WEIGHTS_MODE"
+      --kv-format "$KV_FORMAT"
+      --state-format "$STATE_FORMAT"
+      --cached-states int8
+      --prefill-mode "$PREFILL_MODE"
+      --verify-rows "$VERIFY_ROWS"
+      --strict-thinking
+      --sampling-default temperature=1.0
+      --sampling-default top_p=0.95
+      --sampling-default top_k=20
+      --sampling-default presence_penalty=0.0
+      --sampling-default repetition_penalty=1.0
+    )
+    if [[ "$THINK_BUDGET" =~ '^[0-9]+$' ]] && (( THINK_BUDGET > 0 )); then
+      CMD+=(--thinking-token-budget "$THINK_BUDGET" --thinking-end-text "$THINK_END_TEXT")
+    fi
+
+    nohup env HF_HUB_OFFLINE=1 "${CMD[@]}" >"$LOGFILE" 2>&1 </dev/null &!
+    pid=$!
+    print -r -- "$pid" >"$PIDFILE"
+
+    ready=0
+    for _ in {1..360}; do
+      if is_serving; then
+        ready=1
+        break
+      fi
+      if ! kill -0 "$pid" 2>/dev/null; then
+        print -u2 "qwen4-splash failed to start; recent log:"
+        tail -n 30 "$LOGFILE" >&2 || true
+        stop_server
+        exit 1
+      fi
+      sleep 0.5
+    done
+    if [[ "$ready" != "1" ]]; then
+      print -u2 "Timed out waiting for $URL/v1/models"
+      tail -n 30 "$LOGFILE" >&2 || true
+      stop_server
+      exit 1
+    fi
+
+    print "Server is up on $URL; warming Qwen4-35B-A3B (Splash 1.7.8-m1 DFlash2, 128K)..."
+    curl -sf --max-time 180 "$URL/v1/chat/completions" \
+      -H "Content-Type: application/json" \
+      -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"temperature":0,"reasoning_effort":"none"}' \
+      >/dev/null
+    print "Ready and loaded: $URL (model: qwen4, ctx=$CONTEXT, PLE=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, state=$STATE_FORMAT, budget=$THINK_BUDGET)"
+    ;;
+  stop)
+    stop_server
+    print "Stopped qwen4-splash on $URL"
+    ;;
+  status)
+    pid=""
+    [[ -f "$PIDFILE" ]] && pid=$(cat "$PIDFILE" 2>/dev/null || true)
+    if is_serving; then
+      print "running (pid=${pid:-unknown}, url=$URL, model=qwen4, ctx=$CONTEXT, ple=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, budget=$THINK_BUDGET)"
+      exit 0
+    fi
+    print "stopped"
+    exit 1
+    ;;
+  logs)
+    shift || true
+    if [[ ! -f "$LOGFILE" ]]; then
+      print -u2 "No log file at $LOGFILE"
+      exit 1
+    fi
+    if [[ "${1:-}" == "-f" ]]; then
+      exec tail -f "$LOGFILE"
+    fi
+    tail -n "${1:-50}" "$LOGFILE"
+    ;;
+  *)
+    print -u2 "Usage: qwen4-splash start | stop | status | logs [-f|lines]"
+    exit 2
+    ;;
+esac

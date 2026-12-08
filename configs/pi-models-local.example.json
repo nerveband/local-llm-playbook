@@ -1,5 +1,43 @@
 {
   "providers": {
+    "qwen4-splash": {
+      "baseUrl": "http://127.0.0.1:18093/v1",
+      "api": "openai-completions",
+      "apiKey": "local-placeholder",
+      "models": [
+        {
+          "id": "qwen4",
+          "name": "Qwen4 35B-A3B (Splash 1.7.8-m1 DFlash2)",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": "minimal",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "input": [
+            "text"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 131072,
+          "maxTokens": 32768,
+          "compat": {
+            "thinkingFormat": "openai",
+            "supportsReasoningEffort": true,
+            "requiresReasoningContentOnAssistantMessages": true,
+            "maxTokensField": "max_tokens"
+          }
+        }
+      ]
+    },
     "inkling-local": {
       "baseUrl": "http://127.0.0.1:18089/v1",
       "api": "openai-completions",

@@ -17,7 +17,7 @@ for bin_name in pi-local pi-outline pi-preflight pi-verify-ui; do
   fi
 done
 
-for helper_script in ornith-splash surogate-splash inkling-omlx; do
+for helper_script in qwen4-splash ornith-splash surogate-splash inkling-omlx; do
   if [[ -f "$SCRIPT_DIR/$helper_script" ]]; then
     chmod +x "$SCRIPT_DIR/$helper_script"
     cp "$SCRIPT_DIR/$helper_script" "$HOME/.local/bin/$helper_script"

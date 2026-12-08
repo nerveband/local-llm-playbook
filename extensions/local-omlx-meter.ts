@@ -81,6 +81,7 @@ export function isLocalProviderModel(model: ExtensionContext["model"]): boolean 
   const provider = String(model.provider || "").toLowerCase();
   if (
     provider === "inkling-local" ||
+    provider === "qwen4-splash" ||
     provider === "surogate-local" ||
     provider === "ornith-splash" ||
     provider === "omlx-local" ||
@@ -97,7 +98,7 @@ export function isLocalProviderModel(model: ExtensionContext["model"]): boolean 
 }
 
 export function isSplashProvider(provider: string): boolean {
-  return provider === "surogate-local" || provider === "ornith-splash";
+  return provider === "qwen4-splash" || provider === "surogate-local" || provider === "ornith-splash";
 }
 
 export function isSplashModelsResponse(body: unknown): boolean {
@@ -447,6 +448,7 @@ export function resolveServerOrigin(model: ExtensionContext["model"]): string | 
   if (provider === "inkling-local") return "http://127.0.0.1:18089";
   if (provider === "surogate-local") return "http://127.0.0.1:18091";
   if (provider === "ornith-splash") return "http://127.0.0.1:18092";
+  if (provider === "qwen4-splash") return "http://127.0.0.1:18093";
   if (provider === "omlx-local" || provider === "omlx") return "http://127.0.0.1:8000";
   return null;
 }
@@ -710,7 +712,7 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     if (disposed || statusEndpointUnsupported) return null;
     if (!isLocalProviderModel(ctx.model)) return null;
     const provider = String(ctx.model?.provider || "").toLowerCase();
-    if (provider === "surogate-local" || provider === "ornith-splash") return null;
+    if (provider === "qwen4-splash" || provider === "surogate-local" || provider === "ornith-splash") return null;
     const origin = resolveServerOrigin(ctx.model);
     if (!origin) return null;
 
@@ -828,7 +830,25 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
       changed = true;
     }
 
-    if (
+    if (provider === "qwen4-splash") {
+      const thinkOff = String(currentLevel || "").trim().toLowerCase() === "off";
+      if (nextPayload.temperature === undefined) {
+        nextPayload.temperature = thinkOff ? 0.7 : 1.0;
+        changed = true;
+      }
+      if (nextPayload.top_p === undefined) {
+        nextPayload.top_p = thinkOff ? 0.8 : 0.95;
+        changed = true;
+      }
+      if (nextPayload.top_k === undefined) {
+        nextPayload.top_k = 20;
+        changed = true;
+      }
+      if (nextPayload.presence_penalty === undefined) {
+        nextPayload.presence_penalty = 0.0;
+        changed = true;
+      }
+    } else if (
       provider === "surogate-local" ||
       provider === "ornith-splash" ||
       provider === "omlx-local" ||
@@ -936,12 +956,21 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
         nextPayload.chat_template_kwargs && typeof nextPayload.chat_template_kwargs === "object"
           ? (nextPayload.chat_template_kwargs as Record<string, unknown>)
           : undefined;
-      if (rawKwargs?.enable_thinking === true || nextPayload.enable_thinking === true) {
+      const effortVal = String(nextPayload.reasoning_effort || "").trim().toLowerCase();
+      const thinkingRequested =
+        rawKwargs?.enable_thinking === true ||
+        nextPayload.enable_thinking === true ||
+        (effortVal.length > 0 && effortVal !== "none" && effortVal !== "off");
+      if (thinkingRequested) {
         if (rawKwargs?.preserve_thinking !== true) {
           nextPayload.chat_template_kwargs = {
             ...(rawKwargs ?? {}),
             preserve_thinking: true,
           };
+          changed = true;
+        }
+        if (provider === "qwen4-splash" && nextPayload.preserve_thinking !== true) {
+          nextPayload.preserve_thinking = true;
           changed = true;
         }
         if (nextPayload.thinking_token_budget === undefined) {

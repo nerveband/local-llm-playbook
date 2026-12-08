@@ -254,9 +254,11 @@ test("local-critic parser, PII-free bundle collection, meter helpers, and trace 
     assert.ok(!bundle.includes("Alice"), "Must never leak CSV data rows into critic bundle");
   });
 
+  assert.equal(isSplashProvider("qwen4-splash"), true);
   assert.equal(isSplashProvider("ornith-splash"), true);
   assert.equal(isSplashProvider("surogate-local"), true);
   assert.equal(isSplashProvider("inkling-local"), false);
+  assert.equal(resolveServerOrigin({ provider: "qwen4-splash" }), "http://127.0.0.1:18093");
   assert.equal(resolveServerOrigin({ provider: "ornith-splash" }), "http://127.0.0.1:18092");
   assert.equal(resolveSplashThinkingBudget("low"), 640);
   assert.equal(resolveSplashThinkingBudget("medium"), 1152);
@@ -1256,12 +1258,18 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
 
   const statusOut = run(["--status"]);
   assert.match(statusOut, /pi-local status:/);
+  assert.match(statusOut, /qwen4-splash \(port 18093\):/);
   assert.match(statusOut, /inkling \(port 18089\):/);
   assert.match(statusOut, /ornith-splash \(port 18092\):/);
   assert.match(statusOut, /surogate \(port 18091\):/);
   assert.match(statusOut, /oMLX desktop \(port 8000\):/);
 
   const runPrint = (args, input = undefined) => run(["--no-autostart", "--print-cmd", ...args], input).replace(/\n$/, "");
+
+  const qwen4Cmd = runPrint(["--qwen4"]);
+  assert.match(qwen4Cmd, /--model qwen4-splash\/qwen4:high/);
+  assert.match(qwen4Cmd, /pi-hashline-edit\/index\.ts/);
+  assert.doesNotMatch(qwen4Cmd, /\s$/);
 
   const inklingCmd = runPrint(["--inkling"]);
   assert.match(inklingCmd, /--model inkling-local\/inkling:medium/);
@@ -1302,8 +1310,10 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
 
   assert.match(runPrint(["--stop-all"]), /^stop-all: would stop/);
 
+  assert.match(runPrint(["--pick"], "1\n"), /--model qwen4-splash\/qwen4:high/);
   assert.match(runPrint(["--pick"], "2\n"), /--model inkling-local\/inkling:medium/);
-  assert.match(runPrint(["--pick"], "3\n"), /--model ornith-splash\/ornith:high/);
-  assert.match(runPrint(["--pick"], "4\n"), /--model surogate-local\/surogate:high/);
-  assert.match(runPrint(["--pick"], "5\n"), /^stop-all: would stop/);
+  assert.match(runPrint(["--pick"], "3\n"), /--model inkling-local\/inkling:medium/);
+  assert.match(runPrint(["--pick"], "4\n"), /--model ornith-splash\/ornith:high/);
+  assert.match(runPrint(["--pick"], "5\n"), /--model surogate-local\/surogate:high/);
+  assert.match(runPrint(["--pick"], "6\n"), /^stop-all: would stop/);
 });
