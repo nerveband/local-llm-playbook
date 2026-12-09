@@ -22,6 +22,7 @@ KV_FORMAT="${QWEN4_KV_FORMAT:-int8}"
 STATE_FORMAT="${QWEN4_STATE_FORMAT:-bf16}"
 PREFILL_MODE="${QWEN4_PREFILL_MODE:-full}"
 VISION_MODE="${QWEN4_VISION:-1}"
+LORA_SPEC="${QWEN4_LORA:-}"
 THINK_BUDGET="${QWEN4_THINKING_BUDGET:-2048}"
 THINK_END_TEXT=$'\nPlan is complete. Emit the next tool call or final answer directly now.\n</think>'
 
@@ -136,7 +137,26 @@ case "${1:-}" in
       CMD+=(--thinking-token-budget "$THINK_BUDGET" --thinking-end-text "$THINK_END_TEXT")
     fi
 
-    nohup env HF_HUB_OFFLINE=1 "${CMD[@]}" >"$LOGFILE" 2>&1 </dev/null &!
+    LORA_PATH=""
+    if [[ -n "$LORA_SPEC" && "$LORA_SPEC" != "0" && "$LORA_SPEC" != "off" && "$LORA_SPEC" != "none" && "$LORA_SPEC" != "false" ]]; then
+      if [[ "$LORA_SPEC" == "pi070" ]]; then
+        LORA_PATH="$HOME/Library/Application Support/Splash-M1/1.7.8-m1-opt/pi070_qv_lora.bin"
+      else
+        LORA_PATH="$LORA_SPEC"
+      fi
+      if [[ ! -f "$LORA_PATH" ]]; then
+        print -u2 "Error: QWEN4_LORA file not found at $LORA_PATH"
+        exit 1
+      fi
+    fi
+
+    if [[ -n "$LORA_PATH" ]]; then
+      ENV_CMD=(env HF_HUB_OFFLINE=1 SPLASH_QWEN4_LORA="$LORA_PATH")
+    else
+      ENV_CMD=(env -u SPLASH_QWEN4_LORA HF_HUB_OFFLINE=1)
+    fi
+
+    nohup "${ENV_CMD[@]}" "${CMD[@]}" >"$LOGFILE" 2>&1 </dev/null &!
     pid=$!
     print -r -- "$pid" >"$PIDFILE"
 
@@ -166,7 +186,9 @@ case "${1:-}" in
       -H "Content-Type: application/json" \
       -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"temperature":0,"reasoning_effort":"none"}' \
       >/dev/null
-    print "Ready and loaded: $URL (model: qwen4, ctx=$CONTEXT, PLE=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, state=$STATE_FORMAT, budget=$THINK_BUDGET)"
+    LORA_LABEL="off"
+    [[ -n "$LORA_PATH" ]] && LORA_LABEL="${LORA_PATH:t}"
+    print "Ready and loaded: $URL (model: qwen4, ctx=$CONTEXT, PLE=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, state=$STATE_FORMAT, vision=$VISION_MODE, lora=$LORA_LABEL, budget=$THINK_BUDGET)"
     ;;
   stop)
     stop_server
