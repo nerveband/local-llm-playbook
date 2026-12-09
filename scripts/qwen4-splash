@@ -21,6 +21,7 @@ VERIFY_ROWS="${QWEN4_VERIFY_ROWS:-auto}"
 KV_FORMAT="${QWEN4_KV_FORMAT:-int8}"
 STATE_FORMAT="${QWEN4_STATE_FORMAT:-bf16}"
 PREFILL_MODE="${QWEN4_PREFILL_MODE:-full}"
+VISION_MODE="${QWEN4_VISION:-1}"
 THINK_BUDGET="${QWEN4_THINKING_BUDGET:-2048}"
 THINK_END_TEXT=$'\nPlan is complete. Emit the next tool call or final answer directly now.\n</think>'
 
@@ -115,7 +116,6 @@ case "${1:-}" in
       --max-concurrent-requests 1
       --ple-memory "$PLE_MEMORY"
       --expert-memory off
-      --language-only
       --weights "$WEIGHTS_MODE"
       --kv-format "$KV_FORMAT"
       --state-format "$STATE_FORMAT"
@@ -129,6 +129,9 @@ case "${1:-}" in
       --sampling-default presence_penalty=0.0
       --sampling-default repetition_penalty=1.0
     )
+    if [[ "$VISION_MODE" == "0" || "$VISION_MODE" == "off" || "$VISION_MODE" == "false" ]]; then
+      CMD+=(--language-only)
+    fi
     if [[ "$THINK_BUDGET" =~ '^[0-9]+$' ]] && (( THINK_BUDGET > 0 )); then
       CMD+=(--thinking-token-budget "$THINK_BUDGET" --thinking-end-text "$THINK_END_TEXT")
     fi

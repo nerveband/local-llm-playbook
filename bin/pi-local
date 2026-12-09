@@ -567,7 +567,7 @@ elif [[ "$USE_HASHLINE" == "1" ]]; then
   HASHLINE_ACTIVE=1
 elif [[ "$USE_BETTER_EDIT" == "auto" && "$MODEL" == inkling-local/* ]]; then
   BETTER_EDIT_ACTIVE=1
-elif [[ "$USE_HASHLINE" == "auto" && ( "$MODEL" == qwen4-splash/* || "$MODEL" == surogate-local/* || "$MODEL" == ornith-splash/* || "$MODEL" == omlx-local/* ) ]]; then
+elif [[ "$USE_HASHLINE" == "auto" && ( "$MODEL" == surogate-local/* || "$MODEL" == ornith-splash/* || "$MODEL" == omlx-local/* ) ]]; then
   HASHLINE_ACTIVE=1
 fi
 

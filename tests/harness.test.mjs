@@ -1268,8 +1268,10 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
 
   const qwen4Cmd = runPrint(["--qwen4"]);
   assert.match(qwen4Cmd, /--model qwen4-splash\/qwen4:high/);
-  assert.match(qwen4Cmd, /pi-hashline-edit\/index\.ts/);
+  assert.doesNotMatch(qwen4Cmd, /pi-hashline-edit\/index\.ts/);
+  assert.doesNotMatch(qwen4Cmd, /pi-better-edit\/dist\/index\.js/);
   assert.doesNotMatch(qwen4Cmd, /\s$/);
+  assert.match(runPrint(["--qwen4", "--hashline"]), /pi-hashline-edit\/index\.ts/);
 
   const inklingCmd = runPrint(["--inkling"]);
   assert.match(inklingCmd, /--model inkling-local\/inkling:medium/);

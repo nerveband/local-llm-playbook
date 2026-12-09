@@ -845,7 +845,7 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
         changed = true;
       }
       if (nextPayload.presence_penalty === undefined) {
-        nextPayload.presence_penalty = 0.0;
+        nextPayload.presence_penalty = thinkOff ? 1.5 : 0.0;
         changed = true;
       }
     } else if (
@@ -867,7 +867,7 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
         changed = true;
       }
       if (nextPayload.presence_penalty === undefined) {
-        nextPayload.presence_penalty = 0.0;
+        nextPayload.presence_penalty = thinkOff ? 1.5 : 0.0;
         changed = true;
       }
     }
