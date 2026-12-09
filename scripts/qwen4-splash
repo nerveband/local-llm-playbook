@@ -4,7 +4,11 @@ set -eu
 STATE="$HOME/.local/state/qwen4-splash"
 PIDFILE="$STATE/server.pid"
 LOGFILE="$STATE/server.log"
-SPLASH_BIN="${QWEN4_SPLASH_BIN:-/opt/homebrew/bin/splash-m1}"
+DEFAULT_SPLASH_BIN="/opt/homebrew/bin/splash-m1"
+if [[ -x "$HOME/.local/bin/splash-m1-opt" ]]; then
+  DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-m1-opt"
+fi
+SPLASH_BIN="${QWEN4_SPLASH_BIN:-$DEFAULT_SPLASH_BIN}"
 MODEL_ID="mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 MODEL_DIR="${QWEN4_MODEL_DIR:-/Volumes/Extreme SSD/Models/omlx-models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp}"
 DRAFT_DIR="${QWEN4_DRAFT_DIR:-/Volumes/Extreme SSD/Models/omlx-models/RadixArk/Qwen4-35B-A3B-Dflash2}"
@@ -47,10 +51,10 @@ stop_server() {
     fi
     rm -f "$PIDFILE"
   fi
-  if pgrep -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" >/dev/null 2>&1; then
-    pkill -TERM -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" 2>/dev/null || true
+  if pgrep -f -- "launcher\.py serve .*--port $PORT|splash-m1(-opt)? serve .*--port $PORT" >/dev/null 2>&1; then
+    pkill -TERM -f -- "launcher\.py serve .*--port $PORT|splash-m1(-opt)? serve .*--port $PORT" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "launcher\.py serve .*--port $PORT|splash-m1 serve .*--port $PORT" 2>/dev/null || true
+    pkill -KILL -f -- "launcher\.py serve .*--port $PORT|splash-m1(-opt)? serve .*--port $PORT" 2>/dev/null || true
   fi
   local port_pids=""
   port_pids=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
