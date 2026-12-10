@@ -18,6 +18,7 @@ function resolveCriticEndpoint(ctx: ExtensionContext): { url: string; model: str
     else if (provider === "surogate-local") baseUrl = "http://127.0.0.1:18091/v1";
     else if (provider === "ornith-splash") baseUrl = "http://127.0.0.1:18092/v1";
     else if (provider === "qwen4-splash") baseUrl = "http://127.0.0.1:18093/v1";
+    else if (provider === "nanbeige-llama") baseUrl = "http://127.0.0.1:18094/v1";
     else if (provider === "omlx-local" || provider === "omlx") baseUrl = "http://127.0.0.1:8000/v1";
   }
   if (!baseUrl || !id) return null;
