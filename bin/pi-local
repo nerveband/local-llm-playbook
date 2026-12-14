@@ -82,9 +82,9 @@ Remaining arguments pass directly to pi (e.g. -p, -c, -r, --no-session).
 
 Examples:
   pi-local                    # Open picker, auto-swap/start server, launch Pi
-  pi-local --qwen4 --bare     # Fastest Qwen4 35B-A3B session (Splash 1.7.8-m1 DFlash2)
+  pi-local --qwen4 --bare     # Fastest Qwen4 35B-A3B session (Splash 1.8.1-m1 DFlash2)
   pi-local --inkling --bare   # Fastest Inkling session with minimal prompt
-  pi-local --loopcd           # Inkling on oMLX 0.8.4 with LoopCD anti-loop decoding
+  pi-local --loopcd           # Inkling on oMLX 0.8.6 with LoopCD anti-loop decoding
   pi-local --status           # Check which local server is currently loaded
   pi-local --stop-all         # Free all local GPU RAM
 EOF
@@ -231,8 +231,8 @@ backend_proc_running() {
     qwen4-splash)   pgrep -f -- "launcher\.py serve .*--port 18093|splash-m1(-opt)? serve .*--port 18093" >/dev/null 2>&1 ;;
     nanbeige-llama) pgrep -f -- "llama-server .*--port 18094" >/dev/null 2>&1 ;;
     inkling)        [[ -n "$INKLING_ACTIVE_MODE" ]] ;;
-    surogate)       pgrep -f -- "splash-[0-9][^[:space:]]* serve .*--port 18091" >/dev/null 2>&1 ;;
-    ornith-splash)  pgrep -f -- "splash-[0-9][^[:space:]]* serve .*--port 18092" >/dev/null 2>&1 ;;
+    surogate)       pgrep -f -- "launcher\.py serve .*--port 18091|splash-[^[:space:]]* serve .*--port 18091" >/dev/null 2>&1 ;;
+    ornith-splash)  pgrep -f -- "launcher\.py serve .*--port 18092|splash-[^[:space:]]* serve .*--port 18092" >/dev/null 2>&1 ;;
     ornith-omlx)    pgrep -f "/Applications/oMLX\.app/Contents/MacOS/oMLX" >/dev/null 2>&1 || pgrep -x "oMLX" >/dev/null 2>&1 ;;
     *)              return 1 ;;
   esac
@@ -287,10 +287,10 @@ stop_splash_backend() {
     "$bin" stop >&2
     return 0
   fi
-  if pgrep -f -- "splash-[0-9][^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port|splash-m1 serve .*--port $port" >/dev/null 2>&1; then
-    pkill -TERM -f -- "splash-[0-9][^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port|splash-m1 serve .*--port $port" 2>/dev/null || true
+  if pgrep -f -- "splash-[^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port" >/dev/null 2>&1; then
+    pkill -TERM -f -- "splash-[^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "splash-[0-9][^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port|splash-m1 serve .*--port $port" 2>/dev/null || true
+    pkill -KILL -f -- "splash-[^[:space:]]* serve .*--port $port|launcher\.py serve .*--port $port" 2>/dev/null || true
   fi
 }
 
@@ -434,7 +434,7 @@ print_backend_status() {
   [[ "$NANBEIGE_UP" == "1" ]]     && nanbeige_state="running (llama.cpp M1-opt Q8_0 + DFlash2)"
   if [[ "$INKLING_UP" == "1" ]]; then
     if [[ "$INKLING_ACTIVE_MODE" == "loopcd" ]]; then
-      ink_state="running (oMLX 0.8.4 LoopCD)"
+      ink_state="running (oMLX 0.8.6 LoopCD)"
     else
       ink_state="running (oMLX 0.8.2 M1-fast)"
     fi

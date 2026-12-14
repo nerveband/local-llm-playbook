@@ -5,7 +5,9 @@ ROOT="/Users/nerveband/Documents/Codex/2026-11-21/files-pasted-by-the-user-find"
 STATE="$ROOT/work/surogate-splash-live"
 PIDFILE="$STATE/server.pid"
 LOGFILE="$STATE/server.log"
-SPLASH_BIN="$HOME/.local/bin/splash-1.7.0-m1"
+DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-m1"
+[[ ! -x "$DEFAULT_SPLASH_BIN" ]] && DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-1.7.0-m1"
+SPLASH_BIN="${SUROGATE_SPLASH_BIN:-$DEFAULT_SPLASH_BIN}"
 GGUF="/Volumes/Extreme SSD/Models/Surogate-3.7-Flash/Surogate3.7-35B-A3B.Q4_K_M.gguf"
 DRAFT="$HOME/.omlx/models/incoai/Qwen3.6-35B-A3B-DFlash2"
 URL="http://127.0.0.1:18091"
@@ -42,10 +44,20 @@ stop_server() {
     fi
     rm -f "$PIDFILE"
   fi
-  if pgrep -f -- "splash-1\.7\.0-m1 serve .*--port 18091" >/dev/null 2>&1; then
-    pkill -TERM -f -- "splash-1\.7\.0-m1 serve .*--port 18091" 2>/dev/null || true
+  if pgrep -f -- "launcher\.py serve .*--port 18091|splash-[^[:space:]]* serve .*--port 18091" >/dev/null 2>&1; then
+    pkill -TERM -f -- "launcher\.py serve .*--port 18091|splash-[^[:space:]]* serve .*--port 18091" 2>/dev/null || true
     sleep 1
-    pkill -KILL -f -- "splash-1\.7\.0-m1 serve .*--port 18091" 2>/dev/null || true
+    pkill -KILL -f -- "launcher\.py serve .*--port 18091|splash-[^[:space:]]* serve .*--port 18091" 2>/dev/null || true
+  fi
+  local port_pids=""
+  port_pids=$(lsof -tiTCP:18091 -sTCP:LISTEN 2>/dev/null || true)
+  if [[ -n "$port_pids" ]]; then
+    print -r -- "$port_pids" | xargs kill -TERM 2>/dev/null || true
+    sleep 1
+    port_pids=$(lsof -tiTCP:18091 -sTCP:LISTEN 2>/dev/null || true)
+    if [[ -n "$port_pids" ]]; then
+      print -r -- "$port_pids" | xargs kill -KILL 2>/dev/null || true
+    fi
   fi
 }
 

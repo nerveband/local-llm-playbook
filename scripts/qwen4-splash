@@ -5,7 +5,9 @@ STATE="$HOME/.local/state/qwen4-splash"
 PIDFILE="$STATE/server.pid"
 LOGFILE="$STATE/server.log"
 DEFAULT_SPLASH_BIN="/opt/homebrew/bin/splash-m1"
-if [[ -x "$HOME/.local/bin/splash-m1-opt" ]]; then
+if [[ -x "$HOME/.local/bin/splash-m1" ]]; then
+  DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-m1"
+elif [[ -x "$HOME/.local/bin/splash-m1-opt" ]]; then
   DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-m1-opt"
 fi
 SPLASH_BIN="${QWEN4_SPLASH_BIN:-$DEFAULT_SPLASH_BIN}"
@@ -233,7 +235,7 @@ case "${1:-}" in
       exit 1
     fi
 
-    print "Server is up on $URL; warming Qwen4-35B-A3B ($VARIANT, Splash 1.7.8-m1 DFlash2, 128K)..."
+    print "Server is up on $URL; warming Qwen4-35B-A3B ($VARIANT, Splash 1.8.1-m1 DFlash2, 128K)..."
     curl -sf --max-time 180 "$URL/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"temperature":0,"reasoning_effort":"none"}' \

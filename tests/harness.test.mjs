@@ -41,6 +41,7 @@ import {
   repairMacOsTimeoutCommand,
   repairMisnamedCliToolCall,
   shouldCancelThresholdCompactionDuringLoop,
+  shouldEmitPerfHazard,
   stripHeredocBodies,
   summarizeCallSignature,
 } from "../extensions/local-context-guard.ts";
@@ -261,7 +262,7 @@ test("local-critic parser, PII-free bundle collection, meter helpers, and trace 
   assert.equal(resolveServerOrigin({ provider: "qwen4-splash" }), "http://127.0.0.1:18093");
   assert.equal(resolveServerOrigin({ provider: "nanbeige-llama" }), "http://127.0.0.1:18094");
   assert.equal(resolveServerOrigin({ provider: "ornith-splash" }), "http://127.0.0.1:18092");
-  assert.equal(resolveSplashThinkingBudget("low"), 640);
+  assert.equal(resolveSplashThinkingBudget("low"), 1024);
   assert.equal(resolveSplashThinkingBudget("medium"), 1152);
   assert.equal(resolveSplashThinkingBudget("high"), 2048);
   assert.equal(shouldSkipAutoCriticForProvider("inkling-local"), true);
@@ -372,6 +373,28 @@ test("checkPythonPerfHazards catches unguarded O(K^2) loops and allows guarded o
     "            pair_score(items[i], items[j])",
   ].join("\n");
   assert.deepEqual(checkPythonPerfHazards(guarded), []);
+
+  const aliasGuarded = [
+    "for key, members in blocks.items():",
+    "    n = len(members)",
+    "    if n > MAX_BLOCK:",
+    "        continue",
+    "    for i in range(len(members)):",
+    "        for j in range(i + 1, len(members)):",
+    "            pair_score(members[i], members[j])",
+    "for root, items in clusters.items():",
+    "    items = items[:MAX_CLUSTER]",
+    "    for i in range(len(items)):",
+    "        for j in range(i + 1, len(items)):",
+    "            pair_score(items[i], items[j])",
+  ].join("\n");
+  assert.deepEqual(checkPythonPerfHazards(aliasGuarded), []);
+
+  const seenPerf = new Map();
+  assert.equal(shouldEmitPerfHazard(seenPerf, "./scoring.py", ["Line 42: unguarded O(K^2) pairwise loop over 'items'."]), true);
+  assert.equal(shouldEmitPerfHazard(seenPerf, "scoring.py", ["Line 48: unguarded O(K^2) pairwise loop over 'items'."]), false);
+  assert.equal(shouldEmitPerfHazard(seenPerf, "scoring.py", []), false);
+  assert.equal(shouldEmitPerfHazard(seenPerf, "scoring.py", ["Line 50: unguarded O(K^2) pairwise loop over 'items'."]), true);
 });
 
 test("repairEditArguments handles missing closing bracket, single-quoted Python lines, double-escaped quotes, and replace_text", () => {
@@ -609,10 +632,10 @@ test("general harness guardrails: churn breaker, CLI family detector, error clas
   assert.equal(err1, err2);
   assert.ok(err1 && err1.startsWith("edit:"));
 
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 0), { budget: 640, escalated: false, steps: 0 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 2), { budget: 640, escalated: false, steps: 0 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 3), { budget: 1024, escalated: true, steps: 1 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 6), { budget: 1536, escalated: true, steps: 2 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 0), { budget: 1024, escalated: false, steps: 0 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 2), { budget: 1024, escalated: false, steps: 0 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 3), { budget: 1536, escalated: true, steps: 1 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 6), { budget: 2048, escalated: true, steps: 2 });
   assert.deepEqual(resolveAdaptiveSplashThinkingBudget("medium", 3), { budget: 1536, escalated: true, steps: 1 });
   assert.deepEqual(resolveAdaptiveSplashThinkingBudget("high", 3), { budget: 2560, escalated: true, steps: 1 });
   assert.deepEqual(resolveAdaptiveSplashThinkingBudget("off", 5), { budget: undefined, escalated: false, steps: 0 });
@@ -1076,6 +1099,35 @@ test("pi-verify-ui clips hit-testing to overflow scroll containers while still c
     );
     assert.equal(parsed.ok, true);
     assert.equal(parsed.occludedControlCount, 0);
+
+    const occludedHtml = path.join(dir, "occluded.html");
+    fs.writeFileSync(
+      occludedHtml,
+      [
+        "<!doctype html><html><head><title>Occluded</title><style>",
+        "body { margin: 0; font-family: sans-serif; }",
+        "#pgPrev { position: fixed; left: 20px; bottom: 10px; width: 100px; height: 36px; z-index: 1; }",
+        "#footer { position: fixed; left: 0; bottom: 0; width: 100%; height: 60px; background: #111; color: #fff; z-index: 20; }",
+        "</style></head><body>",
+        "<p>Enough body text for the minimum text length requirement in pi-verify-ui.</p>",
+        "<button id='pgPrev'>Previous</button>",
+        "<div id='footer'>Fixed Footer Covering Button</div>",
+        "</body></html>",
+      ].join("\n"),
+      "utf-8",
+    );
+    let occOut = "";
+    try {
+      execFileSync(path.join(REPO_DIR, "bin/pi-verify-ui"), [occludedHtml, "--viewport", "1280x900"], {
+        encoding: "utf-8",
+      });
+      assert.fail("Expected pi-verify-ui to fail with non-zero exit on occluded controls");
+    } catch (err) {
+      occOut = String(err.stdout || "");
+    }
+    const occParsed = JSON.parse(occOut.trim().split("\n").pop());
+    assert.equal(occParsed.ok, false);
+    assert.equal(occParsed.occludedControlCount, 1);
   });
 });
 

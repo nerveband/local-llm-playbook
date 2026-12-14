@@ -1747,11 +1747,15 @@ export function checkPythonPerfHazards(content: string): string[] {
     if (innerLine < 0) continue;
 
     const guardRe = new RegExp(
-      `len\\(\\s*${seqVar}\\s*\\)\\s*(?:>|>=|<|<=)|\\b${seqVar}\\s*\\[\\s*:\\s*\\d+\\s*\\]|min\\(\\s*(?:\\d+\\s*,\\s*)?len\\(\\s*${seqVar}\\s*\\)`,
+      `len\\(\\s*${seqVar}\\s*\\)\\s*(?:>|>=|<|<=)|\\b${seqVar}\\s*\\[\\s*:\\s*(?:\\d+|[A-Z_][A-Z0-9_]*)\\s*\\]|min\\(\\s*(?:(?:\\d+|[A-Z_][A-Z0-9_]*)\\s*,\\s*)?len\\(\\s*${seqVar}\\s*\\)`,
     );
-    const contextStart = Math.max(0, i - 10);
+    const contextStart = Math.max(0, i - 15);
     const guardWindow = lines.slice(contextStart, i + 1).join("\n");
     if (guardRe.test(guardWindow)) continue;
+    const lenAliasMatch = guardWindow.match(new RegExp(`\\b(\\w+)\\s*=\\s*len\\(\\s*${seqVar}\\s*\\)`));
+    if (lenAliasMatch && new RegExp(`\\b${lenAliasMatch[1]}\\s*(?:>|>=|<|<=)`).test(guardWindow)) {
+      continue;
+    }
 
     if (seenLines.has(i)) continue;
     seenLines.add(i);
@@ -1770,6 +1774,26 @@ export function checkPythonPerfHazards(content: string): string[] {
   }
 
   return hazards;
+}
+
+/** Dedupe static perf-hazard warnings per file + line-number-independent signature so bounded loops do not nag repeatedly. */
+export function shouldEmitPerfHazard(
+  seenMap: Map<string, string>,
+  filePath: string,
+  hazards: string[],
+): boolean {
+  const key = String(filePath || "").trim().replace(/^\.\//, "");
+  if (!key) return hazards.length > 0;
+  if (hazards.length === 0) {
+    seenMap.delete(key);
+    return false;
+  }
+  const sig = hazards.map((h) => h.replace(/^Line \d+:\s*/, "")).join("|");
+  if (seenMap.get(key) === sig) {
+    return false;
+  }
+  seenMap.set(key, sig);
+  return true;
 }
 
 export default function localContextGuardExtension(pi: ExtensionAPI) {
@@ -1802,6 +1826,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
   const fileModifyCounts = new Map<string, number>();
   const cliFamilyCounts = new Map<string, number>();
   const errorClassCounts = new Map<string, number>();
+  const seenPerfHazards = new Map<string, string>();
   const recentCallSignatures: string[] = [];
   const recentToolBlockFlags: boolean[] = [];
   const seenReadOnlySigs = new Set<string>();
@@ -1871,6 +1896,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
     fileModifyCounts.clear();
     cliFamilyCounts.clear();
     errorClassCounts.clear();
+    seenPerfHazards.clear();
     workspaceScratchFiles.clear();
   }
 
@@ -2474,7 +2500,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
             const st = fs.statSync(absPy);
             if (st.isFile() && st.size > 0 && st.size <= MAX_PY_PERF_SCAN_BYTES) {
               const hazards = checkPythonPerfHazards(fs.readFileSync(absPy, "utf-8"));
-              if (hazards.length > 0) {
+              if (shouldEmitPerfHazard(seenPerfHazards, targetPath, hazards)) {
                 appendLocalTrace("local-context-guard", "perf_hazard", { path: targetPath, count: hazards.length });
                 hints.push(
                   `[ACTION REQUIRED: Static O(K^2) performance hazard(s) in ${targetPath}:\n${hazards.join("\n")}\nFix these guards and remove any low-cardinality union-find keys before running this script.]`,
@@ -2571,7 +2597,7 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
                   const st = fs.statSync(absPy);
                   if (st.isFile() && st.size > 0 && st.size <= MAX_PY_PERF_SCAN_BYTES) {
                     const hazards = checkPythonPerfHazards(fs.readFileSync(absPy, "utf-8"));
-                    if (hazards.length > 0) {
+                    if (shouldEmitPerfHazard(seenPerfHazards, relPath, hazards)) {
                       hints.push(`[ACTION REQUIRED: Static O(K^2) hazard(s) in ${relPath}:\n${hazards.join("\n")}]`);
                     }
                   }
@@ -2590,21 +2616,19 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
         for (const tip of detectPiVerifyUiUsageTips(cmd, fullText)) {
           hints.push(tip);
         }
-        if (!event.isError) {
-          const visual = extractPiVerifyUiVisualWarnings(fullText);
-          for (const w of visual.warnings) {
-            appendLocalTrace("local-context-guard", "ui_visual_warning", { warning: w });
-            hints.push(w);
-          }
-          if (visual.screenshotPath) {
-            hints.push(
-              `[Visual check next: Call read('${visual.screenshotPath}') to visually inspect the rendered PNG for covered controls/pagination, ragged wrapping, clipped text, misleading pointer cursors, or competing buttons, and fix what you see once.]`,
-            );
-          } else if (visual.missingScreenshot) {
-            hints.push(
-              "[Visual check tip: Re-run your final real-Chrome pi-verify-ui check with '--screenshot /tmp/ui-check.png' (and '--viewport 390x844 --screenshot /tmp/ui-mobile.png' if responsive) and call read on the PNG to catch visual/occlusion bugs.]",
-            );
-          }
+        const visual = extractPiVerifyUiVisualWarnings(fullText);
+        for (const w of visual.warnings) {
+          appendLocalTrace("local-context-guard", "ui_visual_warning", { warning: w });
+          hints.push(w);
+        }
+        if (visual.screenshotPath) {
+          hints.push(
+            `[Visual check next: Call read('${visual.screenshotPath}') to visually inspect the rendered PNG for covered controls/pagination, ragged wrapping, clipped text, misleading pointer cursors, or competing buttons, and fix what you see once.]`,
+          );
+        } else if (!event.isError && visual.missingScreenshot) {
+          hints.push(
+            "[Visual check tip: Re-run your final real-Chrome pi-verify-ui check with '--screenshot /tmp/ui-check.png' (and '--viewport 390x844 --screenshot /tmp/ui-mobile.png' if responsive) and call read on the PNG to catch visual/occlusion bugs.]",
+          );
         }
       } else if (!piVerifyUiRan && /\b(?:agent-browser|browser-use)\b/.test(shellCmd)) {
         hints.push(

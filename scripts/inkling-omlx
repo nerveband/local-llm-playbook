@@ -21,7 +21,7 @@ resolve_target() {
       STATE="$BASE_STATE-fast-pi"
       ;;
     loopcd|fast-pi-loopcd)
-      RUNTIME="omlx-0.8.4-loopcd"
+      RUNTIME="omlx-loopcd"
       WEIGHTS="$MODELS/unbound-v3-fast-pi-oq4e"
       STATE="$BASE_STATE-fast-pi-loopcd"
       ;;
@@ -126,7 +126,7 @@ resolve_app() {
   fi
   mkdir -p "$MOUNT"
   if ! hdiutil info | grep -Fq "$MOUNT"; then
-    hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG" >/dev/null
+    diskutil image attach --readOnly --nobrowse --mountPoint "$MOUNT" "$DMG" >/dev/null
   fi
   print -r -- "$MOUNT/oMLX.app"
 }
@@ -151,7 +151,7 @@ model_cfg = {
             "repetition_penalty": 1.0,
             "presence_penalty": 0.0,
             "loopcd_enabled": True,
-            "loopcd_skip_thinking": False,
+            "loopcd_skip_thinking": True,
         }
     },
 }
@@ -185,9 +185,9 @@ case "${1:-}" in
     fi
     stop_server
     mkdir -p "$STATE"
-    if [[ "$RUNTIME" == "omlx-0.8.4-loopcd" ]]; then
+    if [[ "$RUNTIME" == "omlx-loopcd" ]]; then
       if [[ ! -x "$OMLX_084_BIN" ]]; then
-        print -u2 "oMLX 0.8.4 binary not found: $OMLX_084_BIN"
+        print -u2 "oMLX CLI binary not found: $OMLX_084_BIN"
         exit 1
       fi
       prepare_loopcd_state
@@ -203,7 +203,9 @@ case "${1:-}" in
           >"$LOGFILE" 2>&1 </dev/null &!
       pid=$!
       print -r -- "$pid" >"$PIDFILE"
-      RUNTIME_LABEL="oMLX 0.8.4 LoopCD"
+      local omlx_ver="latest"
+      [[ -f "$SYSTEM_APP/Contents/Info.plist" ]] && omlx_ver=$(defaults read "$SYSTEM_APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || print -r -- "latest")
+      RUNTIME_LABEL="oMLX $omlx_ver LoopCD"
     else
       APP_PATH=$(resolve_app)
       nohup /opt/homebrew/bin/python3.12 -u "$LAB/serve_omlx.py" \
@@ -260,10 +262,10 @@ case "${1:-}" in
     w=$(active_weights_path || true)
     wname="${${w:-unknown}:t}"
     rt="omlx-0.8.2-m1fast"
-    [[ "$STATE" == *"-loopcd" ]] && rt="omlx-0.8.4-loopcd"
+    [[ "$STATE" == *"-loopcd" ]] && rt="omlx-loopcd"
     if is_serving; then
       loaded="not yet warmed"
-      if [[ "$rt" == "omlx-0.8.4-loopcd" ]]; then
+      if [[ "$rt" == "omlx-loopcd" ]]; then
         if [[ -f "$LOGFILE" ]] && grep -q "LoopCD enabled=True" "$LOGFILE"; then
           loaded="loaded and LoopCD-enabled"
         elif [[ -f "$LOGFILE" ]] && grep -q "Loaded model: inkling" "$LOGFILE"; then

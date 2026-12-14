@@ -147,7 +147,7 @@ export function resolveSplashThinkingBudget(level: string | undefined): number |
     case "minimal":
       return 384;
     case "low":
-      return 640;
+      return 1024;
     case "medium":
       return 1152;
     case "high":
@@ -330,7 +330,7 @@ export function detectStreamingThinkingLoop(
 
 const SPLASH_ADAPTIVE_LADDER: Record<number, readonly [number, number, number]> = {
   384: [384, 640, 1024],
-  640: [640, 1024, 1536],
+  1024: [1024, 1536, 2048],
   1152: [1152, 1536, 2048],
   2048: [2048, 2560, 3072],
   3072: [3072, 3072, 3072],

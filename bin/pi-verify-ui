@@ -199,11 +199,13 @@ function buildResult({
   if (custom === false || (custom && typeof custom === "object" && custom.ok === false)) {
     customOk = false;
   }
+  const layoutOk = !layoutChecked || Number(dom.occludedControlCount || 0) === 0;
   const ok =
     Boolean(dom.minTextPass) &&
     consoleErrors.length === 0 &&
     pageErrors.length === 0 &&
-    customOk;
+    customOk &&
+    layoutOk;
 
   const out = {
     ok,
