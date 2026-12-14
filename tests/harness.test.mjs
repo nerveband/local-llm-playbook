@@ -1302,7 +1302,7 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
 
   const bareNoThinkCmd = runPrint(["--bare", "--no-think"]);
   assert.match(bareNoThinkCmd, /--no-context-files/);
-  assert.match(bareNoThinkCmd, /--model inkling-local\/inkling:off/);
+  assert.match(bareNoThinkCmd, /--model qwen4-splash\/qwen4:off/);
 
   const strippedCmd = runPrint([
     "--inkling",

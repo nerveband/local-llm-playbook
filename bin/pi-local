@@ -13,9 +13,9 @@ ORNITH_SPLASH_MODEL="ornith-splash/ornith"
 ORNITH_OMLX_MODEL="omlx-local/Ornith-1.5-35B-A3B-Abliterated-MLX-4bit"
 SUROGATE_MODEL="surogate-local/surogate"
 
-MODEL="$INKLING_MODEL"
+MODEL="$QWEN4_MODEL"
 INKLING_MODE="default"
-THINK="medium"
+THINK="high"
 MODEL_EXPLICIT=0
 THINK_EXPLICIT=0
 
@@ -53,12 +53,12 @@ When run in an interactive terminal without a model flag, shows a picker and
 swaps servers cleanly within 64 GiB RAM.
 
 Models & actions:
-  --qwen4          Qwen4 35B-A3B via qwen4-splash (Splash 1.7.8-m1 DFlash2, port 18093, thinking: high)
-  --nanbeige       Nanbeige4.3-3B via nanbeige-llama (llama.cpp M1-opt Q8_0 + DFlash2, port 18094, thinking: high)
-  --inkling        Inkling 2 Mini Fast-Pi on port 18089 (default, thinking: medium)
-  --loopcd         Inkling 2 Mini Fast-Pi + LoopCD on oMLX 0.8.4 (port 18089)
+  --qwen4          Qwen4 35B-A3B UD-Q4_K_XL + Q8 PLE + Vision + DFlash2 (default, port 18093, thinking: high)
+  --inkling        Inkling 2 Mini Fast-Pi on port 18089 (thinking: medium)
+  --loopcd         Inkling 2 Mini Fast-Pi + LoopCD on oMLX 0.8.6 (port 18089)
   --ornith         Ornith 1.5 35B-A3B via ornith-splash (port 18092, thinking: high)
   --surogate       Surogate 3.7 Flash via surogate-splash (port 18091, thinking: high)
+  --nanbeige       Nanbeige4.3-3B via nanbeige-llama (llama.cpp M1-opt Q8_0 + DFlash2, port 18094, thinking: high)
   --status         Show running local model status and exit
   --stop-all       Stop Qwen4, Nanbeige, Inkling, Surogate, Ornith, and quit oMLX.app
 
@@ -430,7 +430,7 @@ warn_backend_state() {
 
 print_backend_status() {
   local qwen4_state="stopped" nanbeige_state="stopped" ink_state="stopped" orn_splash_state="stopped" orn_app_state="stopped" sur_state="stopped"
-  [[ "$QWEN4_SPLASH_UP" == "1" ]] && qwen4_state="running (Splash 1.7.8-m1 DFlash2)"
+  [[ "$QWEN4_SPLASH_UP" == "1" ]] && qwen4_state="running (Splash UD-Q4_K_XL + Q8 PLE + Vision + DFlash2)"
   [[ "$NANBEIGE_UP" == "1" ]]     && nanbeige_state="running (llama.cpp M1-opt Q8_0 + DFlash2)"
   if [[ "$INKLING_UP" == "1" ]]; then
     if [[ "$INKLING_ACTIVE_MODE" == "loopcd" ]]; then
@@ -512,7 +512,7 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
 
   print -u2 ""
   print -u2 "pi-local: choose local model"
-  print -u2 "  1) Qwen4 35B-A3B (Splash 1.7.8-m1 DFlash2, fastest, 18093) [$QWEN4_STATUS]"
+  print -u2 "  1) Qwen4 35B-A3B (UD-Q4_K_XL + Q8 PLE + Vision + DFlash2, 18093) [$QWEN4_STATUS]"
   print -u2 "  2) Inkling 2 Mini (Fast-Pi, port 18089)                    [$INKLING_DEFAULT_STATUS]"
   print -u2 "  3) Inkling 2 Mini + LoopCD (stubborn loops only, 18089)    [$INKLING_LOOPCD_STATUS]"
   print -u2 "  4) Ornith 1.5 35B-A3B (Splash, port 18092)                 [$ORNITH_STATUS]"

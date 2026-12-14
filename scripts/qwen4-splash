@@ -9,13 +9,24 @@ if [[ -x "$HOME/.local/bin/splash-m1-opt" ]]; then
   DEFAULT_SPLASH_BIN="$HOME/.local/bin/splash-m1-opt"
 fi
 SPLASH_BIN="${QWEN4_SPLASH_BIN:-$DEFAULT_SPLASH_BIN}"
-MODEL_ID="mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
-MODEL_DIR="${QWEN4_MODEL_DIR:-/Volumes/Extreme SSD/Models/omlx-models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp}"
+
+# Variant: udq4-ple-q8 (default: Unsloth UD-Q4_K_XL + Q8_0 n-gram PLE + Vision + DFlash2)
+#          oq4e        (fallback: mlx-community Qwen4-35B-A3B-oQ4e-mtp + DFlash2 + optional Pi070 LoRA)
+VARIANT="${QWEN4_VARIANT:-udq4-ple-q8}"
+GGUF_ROOT="${QWEN4_GGUF_ROOT:-/Volumes/Extreme SSD/Models/Qwen4-35B-A3B-GGUF}"
+APFS_GGUF_DIR="$HOME/Library/Application Support/Splash-M1/udq4-ple-q8"
+OQ4E_MODEL_DIR="${QWEN4_MODEL_DIR:-/Volumes/Extreme SSD/Models/omlx-models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp}"
 DRAFT_DIR="${QWEN4_DRAFT_DIR:-/Volumes/Extreme SSD/Models/omlx-models/RadixArk/Qwen4-35B-A3B-Dflash2}"
+MMPROJ_PATH="${QWEN4_MMPROJ:-$GGUF_ROOT/mmproj-BF16.gguf}"
+
 PORT="18093"
 URL="http://127.0.0.1:$PORT"
 CONTEXT="${QWEN4_MAX_CONTEXT:-131072}"
-PLE_MEMORY="${QWEN4_PLE_MEMORY:-2G}"
+if [[ "$VARIANT" == "oq4e" ]]; then
+  PLE_MEMORY="${QWEN4_PLE_MEMORY:-2G}"
+else
+  PLE_MEMORY="${QWEN4_PLE_MEMORY:-4G}"
+fi
 WEIGHTS_MODE="${QWEN4_WEIGHTS:-auto}"
 VERIFY_ROWS="${QWEN4_VERIFY_ROWS:-auto}"
 KV_FORMAT="${QWEN4_KV_FORMAT:-int8}"
@@ -70,6 +81,31 @@ stop_server() {
   fi
 }
 
+prepare_udq4_ple_q8() {
+  local trunk="$GGUF_ROOT/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  local ple="$GGUF_ROOT/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file"
+  local split_script="$GGUF_ROOT/engram/set_split.py"
+  if [[ ! -f "$trunk" ]]; then
+    print -u2 "Error: Qwen4 UD-Q4_K_XL trunk not found at $trunk (connect Extreme SSD)"
+    exit 1
+  fi
+  if [[ ! -f "$ple" ]]; then
+    print -u2 "Error: Qwen4 Q8_0 n-gram PLE table not found at $ple (connect Extreme SSD)"
+    exit 1
+  fi
+  if [[ "$VISION_MODE" != "0" && "$VISION_MODE" != "off" && "$VISION_MODE" != "false" && ! -f "$MMPROJ_PATH" ]]; then
+    print -u2 "Error: Qwen4 vision projector not found at $MMPROJ_PATH (connect Extreme SSD or set QWEN4_VISION=0)"
+    exit 1
+  fi
+  # Keep split symlinks on APFS so macOS ExFAT AppleDouble (._*) dotfiles never break Splash discovery.
+  mkdir -p "$APFS_GGUF_DIR"
+  ln -sf "$trunk" "$APFS_GGUF_DIR/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  ln -sf "$ple" "$APFS_GGUF_DIR/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+  if [[ -f "$split_script" ]]; then
+    /opt/homebrew/bin/python3.12 "$split_script" "$ple" 2 2
+  fi
+}
+
 case "${1:-}" in
   start)
     if [[ ! -x "$SPLASH_BIN" ]]; then
@@ -80,20 +116,30 @@ case "${1:-}" in
         exit 1
       fi
     fi
-    if [[ ! -d "$MODEL_DIR" ]]; then
-      print -u2 "Error: Qwen4 model directory not found at $MODEL_DIR (connect Extreme SSD)"
-      exit 1
-    fi
-    if [[ ! -f "$MODEL_DIR/tokenizer-compat/tokenizer.json" && ! -f "$MODEL_DIR/tokenizer.json" ]]; then
-      print -u2 "Error: Qwen4 tokenizer.json not found under $MODEL_DIR/tokenizer-compat"
-      exit 1
-    fi
     if [[ ! -d "$DRAFT_DIR" ]]; then
       print -u2 "Error: DFlash2 draft directory not found at $DRAFT_DIR (connect Extreme SSD)"
       exit 1
     fi
+
+    if [[ "$VARIANT" == "oq4e" ]]; then
+      MODEL_ID="mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+      MODEL_DIR="$OQ4E_MODEL_DIR"
+      if [[ ! -d "$MODEL_DIR" ]]; then
+        print -u2 "Error: Qwen4 oQ4e model directory not found at $MODEL_DIR (connect Extreme SSD)"
+        exit 1
+      fi
+      if [[ ! -f "$MODEL_DIR/tokenizer-compat/tokenizer.json" && ! -f "$MODEL_DIR/tokenizer.json" ]]; then
+        print -u2 "Error: Qwen4 tokenizer.json not found under $MODEL_DIR/tokenizer-compat"
+        exit 1
+      fi
+    else
+      MODEL_ID="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL"
+      MODEL_DIR="$APFS_GGUF_DIR"
+      prepare_udq4_ple_q8
+    fi
+
     if is_serving; then
-      print "qwen4-splash is already running on $URL (128K, PLE cache=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, verify=$VERIFY_ROWS)"
+      print "qwen4-splash is already running on $URL (variant=$VARIANT, ctx=$CONTEXT, PLE=$PLE_MEMORY, vision=$VISION_MODE)"
       exit 0
     fi
     stop_server
@@ -130,8 +176,14 @@ case "${1:-}" in
       --sampling-default presence_penalty=0.0
       --sampling-default repetition_penalty=1.0
     )
-    if [[ "$VISION_MODE" == "0" || "$VISION_MODE" == "off" || "$VISION_MODE" == "false" ]]; then
-      CMD+=(--language-only)
+    if [[ "$VARIANT" == "oq4e" ]]; then
+      if [[ "$VISION_MODE" == "0" || "$VISION_MODE" == "off" || "$VISION_MODE" == "false" ]]; then
+        CMD+=(--language-only)
+      fi
+    else
+      if [[ "$VISION_MODE" != "0" && "$VISION_MODE" != "off" && "$VISION_MODE" != "false" ]]; then
+        CMD+=(--mmproj "$MMPROJ_PATH")
+      fi
     fi
     if [[ "$THINK_BUDGET" =~ '^[0-9]+$' ]] && (( THINK_BUDGET > 0 )); then
       CMD+=(--thinking-token-budget "$THINK_BUDGET" --thinking-end-text "$THINK_END_TEXT")
@@ -181,14 +233,14 @@ case "${1:-}" in
       exit 1
     fi
 
-    print "Server is up on $URL; warming Qwen4-35B-A3B (Splash 1.7.8-m1 DFlash2, 128K)..."
+    print "Server is up on $URL; warming Qwen4-35B-A3B ($VARIANT, Splash 1.7.8-m1 DFlash2, 128K)..."
     curl -sf --max-time 180 "$URL/v1/chat/completions" \
       -H "Content-Type: application/json" \
       -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":1,"temperature":0,"reasoning_effort":"none"}' \
       >/dev/null
     LORA_LABEL="off"
     [[ -n "$LORA_PATH" ]] && LORA_LABEL="${LORA_PATH:t}"
-    print "Ready and loaded: $URL (model: qwen4, ctx=$CONTEXT, PLE=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, state=$STATE_FORMAT, vision=$VISION_MODE, lora=$LORA_LABEL, budget=$THINK_BUDGET)"
+    print "Ready and loaded: $URL (model: qwen4, variant=$VARIANT, ctx=$CONTEXT, PLE=$PLE_MEMORY, kv=$KV_FORMAT, vision=$VISION_MODE, lora=$LORA_LABEL, budget=$THINK_BUDGET)"
     ;;
   stop)
     stop_server
@@ -198,7 +250,7 @@ case "${1:-}" in
     pid=""
     [[ -f "$PIDFILE" ]] && pid=$(cat "$PIDFILE" 2>/dev/null || true)
     if is_serving; then
-      print "running (pid=${pid:-unknown}, url=$URL, model=qwen4, ctx=$CONTEXT, ple=$PLE_MEMORY, weights=$WEIGHTS_MODE, kv=$KV_FORMAT, budget=$THINK_BUDGET)"
+      print "running (pid=${pid:-unknown}, url=$URL, model=qwen4, variant=$VARIANT, ctx=$CONTEXT, ple=$PLE_MEMORY, vision=$VISION_MODE, budget=$THINK_BUDGET)"
       exit 0
     fi
     print "stopped"
