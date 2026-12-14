@@ -7,7 +7,6 @@ SCRIPT_PATH="${0:A}"
 REPO_DIR="${SCRIPT_PATH:h:h}"
 
 QWEN4_MODEL="qwen4-splash/qwen4"
-NANBEIGE_MODEL="nanbeige-llama/nanbeige"
 INKLING_MODEL="inkling-local/inkling"
 ORNITH_SPLASH_MODEL="ornith-splash/ornith"
 ORNITH_OMLX_MODEL="omlx-local/Ornith-1.5-35B-A3B-Abliterated-MLX-4bit"
@@ -48,7 +47,7 @@ usage() {
   cat <<'EOF'
 Usage: pi-local [pi-local options] [pi options / prompt...]
 
-Lean Pi launcher for local Apple Silicon LLMs (Qwen4, Nanbeige, Inkling, Ornith, Surogate).
+Lean Pi launcher for local Apple Silicon LLMs (Qwen4, Inkling, Ornith, Surogate).
 When run in an interactive terminal without a model flag, shows a picker and
 swaps servers cleanly within 64 GiB RAM.
 
@@ -58,9 +57,8 @@ Models & actions:
   --loopcd         Inkling 2 Mini Fast-Pi + LoopCD on oMLX 0.8.6 (port 18089)
   --ornith         Ornith 1.5 35B-A3B via ornith-splash (port 18092, thinking: high)
   --surogate       Surogate 3.7 Flash via surogate-splash (port 18091, thinking: high)
-  --nanbeige       Nanbeige4.3-3B via nanbeige-llama (llama.cpp M1-opt Q8_0 + DFlash2, port 18094, thinking: high)
   --status         Show running local model status and exit
-  --stop-all       Stop Qwen4, Nanbeige, Inkling, Surogate, Ornith, and quit oMLX.app
+  --stop-all       Stop Qwen4, Inkling, Surogate, Ornith, and quit oMLX.app
 
 Everyday options:
   --think <level>  Thinking tier: off, minimal, low, medium, high, xhigh, max
@@ -112,7 +110,6 @@ PASS_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --qwen4)           set_model "$QWEN4_MODEL" "high"; shift ;;
-    --nanbeige)        set_model "$NANBEIGE_MODEL" "high"; shift ;;
     --inkling)         set_model "$INKLING_MODEL" "medium"; shift ;;
     --loopcd)          set_model "$INKLING_MODEL" "medium" "loopcd"; shift ;;
     --ornith)          set_model "$ORNITH_SPLASH_MODEL" "high"; shift ;;
@@ -162,7 +159,7 @@ done
 
 # --- 3. Data-Driven Backend Discovery, Status & Lifecycle Helpers ---
 
-ALL_BACKENDS=(qwen4-splash nanbeige-llama inkling surogate ornith-splash ornith-omlx)
+ALL_BACKENDS=(qwen4-splash inkling surogate ornith-splash ornith-omlx)
 
 port_http_code() {
   local code="000"
@@ -194,7 +191,6 @@ inkling_running_mode() {
 backend_id_for_model() {
   case "$1" in
     qwen4-splash/*)             print -r -- "qwen4-splash" ;;
-    nanbeige-llama/*)           print -r -- "nanbeige-llama" ;;
     inkling-local/*)            print -r -- "inkling" ;;
     ornith-splash/*)            print -r -- "ornith-splash" ;;
     surogate-local/*)           print -r -- "surogate" ;;
@@ -205,7 +201,6 @@ backend_id_for_model() {
 
 refresh_backend_status() {
   QWEN4_SPLASH_UP=0;  [[ "$(port_http_code http://127.0.0.1:18093/v1/models)" != "000" ]] && QWEN4_SPLASH_UP=1
-  NANBEIGE_UP=0;      [[ "$(port_http_code http://127.0.0.1:18094/v1/models)" != "000" ]] && NANBEIGE_UP=1
   INKLING_UP=0;       [[ "$(port_http_code http://127.0.0.1:18089/v1/models)" != "000" ]] && INKLING_UP=1
   INKLING_ACTIVE_MODE=$(inkling_running_mode)
   ORNITH_SPLASH_UP=0; [[ "$(port_http_code http://127.0.0.1:18092/v1/models)" != "000" ]] && ORNITH_SPLASH_UP=1
@@ -217,7 +212,6 @@ refresh_backend_status() {
 backend_port_up() {
   case "$1" in
     qwen4-splash)   [[ "$QWEN4_SPLASH_UP" == "1" ]] ;;
-    nanbeige-llama) [[ "$NANBEIGE_UP" == "1" ]] ;;
     inkling)        [[ "$INKLING_UP" == "1" ]] ;;
     surogate)       [[ "$SUROGATE_UP" == "1" ]] ;;
     ornith-splash)  [[ "$ORNITH_SPLASH_UP" == "1" ]] ;;
@@ -229,7 +223,6 @@ backend_port_up() {
 backend_proc_running() {
   case "$1" in
     qwen4-splash)   pgrep -f -- "launcher\.py serve .*--port 18093|splash-m1(-opt)? serve .*--port 18093" >/dev/null 2>&1 ;;
-    nanbeige-llama) pgrep -f -- "llama-server .*--port 18094" >/dev/null 2>&1 ;;
     inkling)        [[ -n "$INKLING_ACTIVE_MODE" ]] ;;
     surogate)       pgrep -f -- "launcher\.py serve .*--port 18091|splash-[^[:space:]]* serve .*--port 18091" >/dev/null 2>&1 ;;
     ornith-splash)  pgrep -f -- "launcher\.py serve .*--port 18092|splash-[^[:space:]]* serve .*--port 18092" >/dev/null 2>&1 ;;
@@ -241,7 +234,6 @@ backend_proc_running() {
 backend_label() {
   case "$1" in
     qwen4-splash)   print -r -- "qwen4-splash (port 18093)" ;;
-    nanbeige-llama) print -r -- "nanbeige-llama (port 18094)" ;;
     inkling)        print -r -- "inkling-omlx (port 18089)" ;;
     surogate)       print -r -- "surogate-splash (port 18091)" ;;
     ornith-splash)  print -r -- "ornith-splash (port 18092)" ;;
@@ -252,7 +244,6 @@ backend_label() {
 backend_stop_hint() {
   case "$1" in
     qwen4-splash)   print -r -- "Run 'qwen4-splash stop'" ;;
-    nanbeige-llama) print -r -- "Run 'nanbeige-llama stop'" ;;
     inkling)        print -r -- "Run 'inkling-omlx stop'" ;;
     surogate)       print -r -- "Run 'surogate-splash stop'" ;;
     ornith-splash)  print -r -- "Run 'ornith-splash stop'" ;;
@@ -298,15 +289,6 @@ stop_backend() {
   local bin=""
   case "$1" in
     qwen4-splash)   stop_splash_backend qwen4-splash 18093 ;;
-    nanbeige-llama)
-      if bin=$(find_launcher nanbeige-llama); then
-        "$bin" stop >&2
-      elif pgrep -f -- "llama-server .*--port 18094" >/dev/null 2>&1; then
-        pkill -TERM -f -- "llama-server .*--port 18094" 2>/dev/null || true
-        sleep 1
-        pkill -KILL -f -- "llama-server .*--port 18094" 2>/dev/null || true
-      fi
-      ;;
     inkling)
       bin=$(find_launcher inkling-omlx) || {
         print -u2 "Error: inkling-omlx launcher not found in PATH or $HOME/.local/bin/inkling-omlx"
@@ -326,13 +308,6 @@ start_backend() {
     qwen4-splash)
       bin=$(find_launcher qwen4-splash) || {
         print -u2 "Error: qwen4-splash launcher not found in PATH or $HOME/.local/bin/qwen4-splash"
-        exit 1
-      }
-      "$bin" start >&2
-      ;;
-    nanbeige-llama)
-      bin=$(find_launcher nanbeige-llama) || {
-        print -u2 "Error: nanbeige-llama launcher not found in PATH or $HOME/.local/bin/nanbeige-llama"
         exit 1
       }
       "$bin" start >&2
@@ -412,7 +387,6 @@ warn_backend_state() {
   if ! backend_port_up "$target_id"; then
     case "$target_id" in
       qwen4-splash)   print -u2 "Warning: qwen4-splash is not reachable on http://127.0.0.1:18093 (start it with: qwen4-splash start)" ;;
-      nanbeige-llama) print -u2 "Warning: nanbeige-llama is not reachable on http://127.0.0.1:18094 (start it with: nanbeige-llama start)" ;;
       inkling)        print -u2 "Warning: inkling-omlx is not reachable on http://127.0.0.1:18089 (start it with: inkling-omlx start)" ;;
       surogate)       print -u2 "Warning: surogate-splash is not reachable on http://127.0.0.1:18091 (start it with: surogate-splash start)" ;;
       ornith-splash)  print -u2 "Warning: ornith-splash is not reachable on http://127.0.0.1:18092 (start it with: ornith-splash start)" ;;
@@ -429,9 +403,8 @@ warn_backend_state() {
 }
 
 print_backend_status() {
-  local qwen4_state="stopped" nanbeige_state="stopped" ink_state="stopped" orn_splash_state="stopped" orn_app_state="stopped" sur_state="stopped"
+  local qwen4_state="stopped" ink_state="stopped" orn_splash_state="stopped" orn_app_state="stopped" sur_state="stopped"
   [[ "$QWEN4_SPLASH_UP" == "1" ]] && qwen4_state="running (Splash UD-Q4_K_XL + Q8 PLE + Vision + DFlash2)"
-  [[ "$NANBEIGE_UP" == "1" ]]     && nanbeige_state="running (llama.cpp M1-opt Q8_0 + DFlash2)"
   if [[ "$INKLING_UP" == "1" ]]; then
     if [[ "$INKLING_ACTIVE_MODE" == "loopcd" ]]; then
       ink_state="running (oMLX 0.8.6 LoopCD)"
@@ -447,7 +420,6 @@ print_backend_status() {
 
   print -r -- "pi-local status:"
   printf "  %-28s %s\n" "qwen4-splash (port 18093):" "$qwen4_state"
-  printf "  %-28s %s\n" "nanbeige-llama (port 18094):" "$nanbeige_state"
   printf "  %-28s %s\n" "inkling (port 18089):" "$ink_state"
   printf "  %-28s %s\n" "ornith-splash (port 18092):" "$orn_splash_state"
   printf "  %-28s %s\n" "surogate (port 18091):" "$sur_state"
@@ -465,7 +437,7 @@ fi
 
 if [[ "$STOP_ALL" == "1" ]]; then
   if [[ "$PRINT_CMD" == "1" ]]; then
-    print -r -- "stop-all: would stop qwen4-splash, nanbeige-llama, inkling-omlx, surogate-splash, ornith-splash, and quit oMLX.app"
+    print -r -- "stop-all: would stop qwen4-splash, inkling-omlx, surogate-splash, ornith-splash, and quit oMLX.app"
     exit 0
   fi
   stop_all_models
@@ -474,9 +446,6 @@ fi
 if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" == "0" && "$IS_PRINT_MODE" == "0" && -t 0 && -t 1 ]]; }; then
   QWEN4_STATUS="stopped"
   [[ "$QWEN4_SPLASH_UP" == "1" ]] && QWEN4_STATUS="running"
-
-  NANBEIGE_STATUS="stopped"
-  [[ "$NANBEIGE_UP" == "1" ]] && NANBEIGE_STATUS="running"
 
   INKLING_DEFAULT_STATUS="stopped"
   INKLING_LOOPCD_STATUS="stopped"
@@ -496,17 +465,15 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
   [[ "$SUROGATE_UP" == "1" ]] && SUROGATE_STATUS="running"
 
   DEFAULT_CHOICE="1"
-  if [[ "$QWEN4_SPLASH_UP" == "1" && "$NANBEIGE_UP" == "0" && "$INKLING_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
+  if [[ "$QWEN4_SPLASH_UP" == "1" && "$INKLING_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
     DEFAULT_CHOICE="1"
-  elif [[ "$NANBEIGE_UP" == "1" && "$QWEN4_SPLASH_UP" == "0" && "$INKLING_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
-    DEFAULT_CHOICE="6"
-  elif [[ "$INKLING_UP" == "1" && "$INKLING_ACTIVE_MODE" == "loopcd" && "$QWEN4_SPLASH_UP" == "0" && "$NANBEIGE_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
+  elif [[ "$INKLING_UP" == "1" && "$INKLING_ACTIVE_MODE" == "loopcd" && "$QWEN4_SPLASH_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
     DEFAULT_CHOICE="3"
-  elif [[ "$INKLING_UP" == "1" && "$QWEN4_SPLASH_UP" == "0" && "$NANBEIGE_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
+  elif [[ "$INKLING_UP" == "1" && "$QWEN4_SPLASH_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
     DEFAULT_CHOICE="2"
-  elif [[ "$SUROGATE_UP" == "1" && "$QWEN4_SPLASH_UP" == "0" && "$NANBEIGE_UP" == "0" && "$INKLING_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" ]]; then
+  elif [[ "$SUROGATE_UP" == "1" && "$QWEN4_SPLASH_UP" == "0" && "$INKLING_UP" == "0" && "$ORNITH_SPLASH_UP" == "0" && "$ORNITH_UP" == "0" ]]; then
     DEFAULT_CHOICE="5"
-  elif [[ ( "$ORNITH_SPLASH_UP" == "1" || "$ORNITH_UP" == "1" ) && "$QWEN4_SPLASH_UP" == "0" && "$NANBEIGE_UP" == "0" && "$INKLING_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
+  elif [[ ( "$ORNITH_SPLASH_UP" == "1" || "$ORNITH_UP" == "1" ) && "$QWEN4_SPLASH_UP" == "0" && "$INKLING_UP" == "0" && "$SUROGATE_UP" == "0" ]]; then
     DEFAULT_CHOICE="4"
   fi
 
@@ -517,9 +484,8 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
   print -u2 "  3) Inkling 2 Mini + LoopCD (stubborn loops only, 18089)    [$INKLING_LOOPCD_STATUS]"
   print -u2 "  4) Ornith 1.5 35B-A3B (Splash, port 18092)                 [$ORNITH_STATUS]"
   print -u2 "  5) Surogate 3.7 Flash (Splash, port 18091)                 [$SUROGATE_STATUS]"
-  print -u2 "  6) Nanbeige4.3-3B (llama.cpp M1-opt DFlash2, port 18094)   [$NANBEIGE_STATUS]"
-  print -u2 "  7) Stop all local models and exit"
-  printf "Select [1-7] (default %s): " "$DEFAULT_CHOICE" >&2
+  print -u2 "  6) Stop all local models and exit"
+  printf "Select [1-6] (default %s): " "$DEFAULT_CHOICE" >&2
 
   choice=""
   IFS= read -r choice || choice=""
@@ -531,10 +497,9 @@ if [[ "$FORCE_PICK" == "1" ]] || { [[ "$MODEL_EXPLICIT" == "0" && "$PRINT_CMD" =
     3) set_model "$INKLING_MODEL" "medium" "loopcd" ;;
     4) set_model "$ORNITH_SPLASH_MODEL" "high" ;;
     5) set_model "$SUROGATE_MODEL" "high" ;;
-    6) set_model "$NANBEIGE_MODEL" "high" ;;
-    7)
+    6)
       if [[ "$PRINT_CMD" == "1" ]]; then
-        print -r -- "stop-all: would stop qwen4-splash, nanbeige-llama, inkling-omlx, surogate-splash, ornith-splash, and quit oMLX.app"
+        print -r -- "stop-all: would stop qwen4-splash, inkling-omlx, surogate-splash, ornith-splash, and quit oMLX.app"
         exit 0
       fi
       stop_all_models

@@ -82,7 +82,6 @@ export function isLocalProviderModel(model: ExtensionContext["model"]): boolean 
   if (
     provider === "inkling-local" ||
     provider === "qwen4-splash" ||
-    provider === "nanbeige-llama" ||
     provider === "surogate-local" ||
     provider === "ornith-splash" ||
     provider === "omlx-local" ||
@@ -450,7 +449,6 @@ export function resolveServerOrigin(model: ExtensionContext["model"]): string | 
   if (provider === "surogate-local") return "http://127.0.0.1:18091";
   if (provider === "ornith-splash") return "http://127.0.0.1:18092";
   if (provider === "qwen4-splash") return "http://127.0.0.1:18093";
-  if (provider === "nanbeige-llama") return "http://127.0.0.1:18094";
   if (provider === "omlx-local" || provider === "omlx") return "http://127.0.0.1:8000";
   return null;
 }
@@ -716,7 +714,6 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
     const provider = String(ctx.model?.provider || "").toLowerCase();
     if (
       provider === "qwen4-splash" ||
-      provider === "nanbeige-llama" ||
       provider === "surogate-local" ||
       provider === "ornith-splash"
     ) return null;
@@ -854,33 +851,6 @@ export default function localOmlxMeterExtension(pi: ExtensionAPI) {
       if (nextPayload.presence_penalty === undefined) {
         nextPayload.presence_penalty = thinkOff ? 1.5 : 0.0;
         changed = true;
-      }
-    } else if (provider === "nanbeige-llama") {
-      if (nextPayload.temperature === undefined) {
-        nextPayload.temperature = 1.0;
-        changed = true;
-      }
-      if (nextPayload.top_p === undefined) {
-        nextPayload.top_p = 0.95;
-        changed = true;
-      }
-      if (nextPayload.top_k === undefined) {
-        nextPayload.top_k = 20;
-        changed = true;
-      }
-      const thinkOff = String(currentLevel || "").trim().toLowerCase() === "off";
-      if (!thinkOff) {
-        const rawKwargs =
-          nextPayload.chat_template_kwargs && typeof nextPayload.chat_template_kwargs === "object"
-            ? (nextPayload.chat_template_kwargs as Record<string, unknown>)
-            : {};
-        if (rawKwargs.preserve_thinking !== true) {
-          nextPayload.chat_template_kwargs = {
-            ...rawKwargs,
-            preserve_thinking: true,
-          };
-          changed = true;
-        }
       }
     } else if (
       provider === "surogate-local" ||

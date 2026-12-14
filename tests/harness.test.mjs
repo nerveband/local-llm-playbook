@@ -260,7 +260,6 @@ test("local-critic parser, PII-free bundle collection, meter helpers, and trace 
   assert.equal(isSplashProvider("surogate-local"), true);
   assert.equal(isSplashProvider("inkling-local"), false);
   assert.equal(resolveServerOrigin({ provider: "qwen4-splash" }), "http://127.0.0.1:18093");
-  assert.equal(resolveServerOrigin({ provider: "nanbeige-llama" }), "http://127.0.0.1:18094");
   assert.equal(resolveServerOrigin({ provider: "ornith-splash" }), "http://127.0.0.1:18092");
   assert.equal(resolveSplashThinkingBudget("low"), 1536);
   assert.equal(resolveSplashThinkingBudget("medium"), 2048);
@@ -1337,7 +1336,6 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
   const statusOut = run(["--status"]);
   assert.match(statusOut, /pi-local status:/);
   assert.match(statusOut, /qwen4-splash \(port 18093\):/);
-  assert.match(statusOut, /nanbeige-llama \(port 18094\):/);
   assert.match(statusOut, /inkling \(port 18089\):/);
   assert.match(statusOut, /ornith-splash \(port 18092\):/);
   assert.match(statusOut, /surogate \(port 18091\):/);
@@ -1351,12 +1349,6 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
   assert.doesNotMatch(qwen4Cmd, /pi-better-edit\/dist\/index\.js/);
   assert.doesNotMatch(qwen4Cmd, /\s$/);
   assert.match(runPrint(["--qwen4", "--hashline"]), /pi-hashline-edit\/index\.ts/);
-
-  const nanbeigeCmd = runPrint(["--nanbeige"]);
-  assert.match(nanbeigeCmd, /--model nanbeige-llama\/nanbeige:high/);
-  assert.doesNotMatch(nanbeigeCmd, /pi-hashline-edit\/index\.ts/);
-  assert.doesNotMatch(nanbeigeCmd, /pi-better-edit\/dist\/index\.js/);
-  assert.doesNotMatch(nanbeigeCmd, /\s$/);
 
   const inklingCmd = runPrint(["--inkling"]);
   assert.match(inklingCmd, /--model inkling-local\/inkling:medium/);
@@ -1402,6 +1394,5 @@ test("pi-local clean CLI: help, status, model flags, and picker selections", () 
   assert.match(runPrint(["--pick"], "3\n"), /--model inkling-local\/inkling:medium/);
   assert.match(runPrint(["--pick"], "4\n"), /--model ornith-splash\/ornith:high/);
   assert.match(runPrint(["--pick"], "5\n"), /--model surogate-local\/surogate:high/);
-  assert.match(runPrint(["--pick"], "6\n"), /--model nanbeige-llama\/nanbeige:high/);
-  assert.match(runPrint(["--pick"], "7\n"), /^stop-all: would stop/);
+  assert.match(runPrint(["--pick"], "6\n"), /^stop-all: would stop/);
 });

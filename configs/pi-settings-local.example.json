@@ -1,7 +1,6 @@
 {
   "modelThinkingLevels": {
     "qwen4-splash/qwen4": "high",
-    "nanbeige-llama/nanbeige": "high",
     "inkling-local/inkling": "medium",
     "omlx-local/Ornith-1.5-35B-A3B-Abliterated-MLX-4bit": "high",
     "surogate-local/surogate": "high"
@@ -10,10 +9,6 @@
     "modelOverrides": {
       "qwen4-splash/qwen4": {
         "reserveTokens": 36864,
-        "keepRecentTokens": 12000
-      },
-      "nanbeige-llama/nanbeige": {
-        "reserveTokens": 24576,
         "keepRecentTokens": 12000
       },
       "inkling-local/inkling": {
