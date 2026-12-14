@@ -230,6 +230,9 @@ function buildResult({
   if (screenshot) {
     out.screenshot = screenshot;
   }
+  if (dom.hint) {
+    out.hint = dom.hint;
+  }
   return out;
 }
 
@@ -263,6 +266,15 @@ function buildDomInspectionScript(minText, customExpr) {
     }
     const st = getComputedStyle(el);
     if (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0) continue;
+    let hiddenAncestor = false;
+    for (let anc = el.parentElement; anc && anc !== doc.documentElement; anc = anc.parentElement) {
+      const ast = getComputedStyle(anc);
+      if (ast.display === "none" || ast.visibility === "hidden" || Number.parseFloat(ast.opacity || "1") === 0) {
+        hiddenAncestor = true;
+        break;
+      }
+    }
+    if (hiddenAncestor) continue;
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) {
       zeroSizeInteractive++;
@@ -416,6 +428,10 @@ async function runDomMode(resolved, opts, customExpr) {
       }
     }
 
+    const hasMultiScriptRefErr =
+      doc.querySelectorAll("script").length > 1 &&
+      pageErrors.some((e) => /\bis not defined\b/i.test(String(e)));
+
     return buildResult({
       mode: "happy-dom",
       layoutChecked: false,
@@ -428,6 +444,9 @@ async function runDomMode(resolved, opts, customExpr) {
         zeroSizeInteractive: 0,
         zeroSizeSelectors: [],
         custom,
+        hint: hasMultiScriptRefErr
+          ? "happy-dom isolates top-level const/let across <script> tags (unlike Chrome). Assign shared data on window (e.g. window.REPORT = ...) or combine inline scripts into one <script> tag."
+          : "",
       },
       minText: opts.minText,
       consoleErrors,

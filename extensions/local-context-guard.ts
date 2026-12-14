@@ -729,6 +729,14 @@ export function detectPiVerifyUiUsageTips(cmd: string, outputText: string): stri
       '[pi-verify-ui tip: --eval-js captures the returned value in JSON "custom" (not console.log). Return an object/array (e.g. "return { ok: true, ... };").]',
     );
   }
+  if (
+    /"mode"\s*:\s*"happy-dom"/.test(outputText || "") &&
+    /"pageErrors"\s*:\s*\[[^\]]*is not defined/i.test(outputText || "")
+  ) {
+    tips.push(
+      "[pi-verify-ui tip: happy-dom isolates top-level const/let per <script> tag (unlike Chrome). Assign shared data on window (e.g. window.REPORT = ...) or combine inline data and app code into one <script> tag.]",
+    );
+  }
   return tips;
 }
 
@@ -2531,11 +2539,11 @@ export default function localContextGuardExtension(pi: ExtensionAPI) {
           const secs = Math.round(elapsedMs / 1000);
           if (slowBashCount >= 2) {
             hints.push(
-              `[ACTION REQUIRED: Repeated slow bash command (${secs}s, #${slowBashCount}). Stop re-running unchanged O(K^2) logic: inspect max group/bucket size and remove low-cardinality or empty join keys before proceeding.]`,
+              `[ACTION REQUIRED: Repeated slow bash command (${secs}s, #${slowBashCount}). Stop waiting through 120-300s timeouts: check for infinite while loops (such as Union-Find parent cycles without resolving roots / ra == rb) as well as O(K^2) loops or mega-clusters, then diagnose with a 20s timeout and stage printouts.]`,
             );
           } else {
             hints.push(
-              `[Runtime efficiency hint: That bash command took ${secs}s. Check for O(K^2) loops, unindexed joins, or mega-clusters on low-cardinality fields before re-running.]`,
+              `[Runtime efficiency hint: That bash command took ${secs}s. Check for infinite while loops (e.g., Union-Find parent cycles), O(K^2) loops, unindexed joins, or mega-clusters, and cap diagnostic reruns with a 20s timeout plus stage printouts.]`,
             );
           }
         }

@@ -36,7 +36,7 @@ STATE_FORMAT="${QWEN4_STATE_FORMAT:-bf16}"
 PREFILL_MODE="${QWEN4_PREFILL_MODE:-full}"
 VISION_MODE="${QWEN4_VISION:-1}"
 LORA_SPEC="${QWEN4_LORA:-}"
-THINK_BUDGET="${QWEN4_THINKING_BUDGET:-2048}"
+THINK_BUDGET="${QWEN4_THINKING_BUDGET:-3072}"
 THINK_END_TEXT=$'\nPlan is complete. Emit the next tool call or final answer directly now.\n</think>'
 
 is_serving() {

@@ -145,16 +145,16 @@ export function resolveInklingReasoningEffort(
 export function resolveSplashThinkingBudget(level: string | undefined): number | undefined {
   switch (String(level || "").trim().toLowerCase()) {
     case "minimal":
-      return 384;
+      return 512;
     case "low":
-      return 1024;
+      return 1536;
     case "medium":
-      return 1152;
-    case "high":
       return 2048;
+    case "high":
+      return 3072;
     case "xhigh":
     case "max":
-      return 3072;
+      return 4096;
     default:
       return undefined;
   }
@@ -329,11 +329,11 @@ export function detectStreamingThinkingLoop(
 }
 
 const SPLASH_ADAPTIVE_LADDER: Record<number, readonly [number, number, number]> = {
-  384: [384, 640, 1024],
-  1024: [1024, 1536, 2048],
-  1152: [1152, 1536, 2048],
+  512: [512, 1024, 1536],
+  1536: [1536, 2048, 2560],
   2048: [2048, 2560, 3072],
-  3072: [3072, 3072, 3072],
+  3072: [3072, 3584, 4096],
+  4096: [4096, 4096, 4096],
 };
 
 /** Escalate Splash thinking budget one tier per 3 consecutive cap hits, resetting when clean. */

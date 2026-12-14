@@ -262,9 +262,9 @@ test("local-critic parser, PII-free bundle collection, meter helpers, and trace 
   assert.equal(resolveServerOrigin({ provider: "qwen4-splash" }), "http://127.0.0.1:18093");
   assert.equal(resolveServerOrigin({ provider: "nanbeige-llama" }), "http://127.0.0.1:18094");
   assert.equal(resolveServerOrigin({ provider: "ornith-splash" }), "http://127.0.0.1:18092");
-  assert.equal(resolveSplashThinkingBudget("low"), 1024);
-  assert.equal(resolveSplashThinkingBudget("medium"), 1152);
-  assert.equal(resolveSplashThinkingBudget("high"), 2048);
+  assert.equal(resolveSplashThinkingBudget("low"), 1536);
+  assert.equal(resolveSplashThinkingBudget("medium"), 2048);
+  assert.equal(resolveSplashThinkingBudget("high"), 3072);
   assert.equal(shouldSkipAutoCriticForProvider("inkling-local"), true);
   assert.equal(shouldSkipAutoCriticForProvider("ornith-splash"), false);
   assert.equal(shouldSkipAutoCriticForProvider("surogate-local"), false);
@@ -493,6 +493,7 @@ test("isWorkspaceScratchScript and pi-verify-ui zeroSizeSelectors + file input e
         "<p>Loaded groups ready for approval and keyboard shortcuts check.</p>",
         '<input type="file" id="importFile" style="width:0;height:0">',
         '<button id="btnOk">Approve</button>',
+        '<div id="confirmBar" style="display:none"><button id="confirmYes">Confirm</button><button id="confirmNo">Cancel</button></div>',
         '<button id="zeroBtn" class="tiny-btn" style="width:0;height:0;padding:0;border:0"></button>',
         "</body></html>",
       ].join("\n"),
@@ -571,6 +572,23 @@ test("pi-verify-ui --dom (happy-dom) executes local script src, eval-js, and cap
     assert.equal(resBad.ok, false);
     assert.ok(resBad.consoleErrorCount >= 1);
     assert.ok(resBad.pageErrorCount >= 1);
+
+    const multiScriptHtml = path.join(dir, "multi_script.html");
+    fs.writeFileSync(
+      multiScriptHtml,
+      "<!doctype html><html><head><title>Split Script</title></head><body><h1>Split Script</h1><p>Enough visible text content to pass min text length checks.</p><script>const SHARED_DATA = { n: 1 };</script><script>document.title = String(SHARED_DATA.n);</script></body></html>",
+      "utf-8",
+    );
+    let splitOut = "";
+    try {
+      execFileSync(path.join(REPO_DIR, "bin/pi-verify-ui"), [multiScriptHtml, "--dom"], { encoding: "utf-8" });
+      assert.fail("Expected pi-verify-ui --dom to fail on happy-dom cross-script const ReferenceError");
+    } catch (err) {
+      splitOut = String(err.stdout || "");
+    }
+    const resSplit = JSON.parse(splitOut.trim().split("\n").pop());
+    assert.equal(resSplit.ok, false);
+    assert.match(String(resSplit.hint || ""), /happy-dom isolates top-level const\/let/);
   });
 });
 
@@ -632,12 +650,12 @@ test("general harness guardrails: churn breaker, CLI family detector, error clas
   assert.equal(err1, err2);
   assert.ok(err1 && err1.startsWith("edit:"));
 
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 0), { budget: 1024, escalated: false, steps: 0 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 2), { budget: 1024, escalated: false, steps: 0 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 3), { budget: 1536, escalated: true, steps: 1 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 6), { budget: 2048, escalated: true, steps: 2 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("medium", 3), { budget: 1536, escalated: true, steps: 1 });
-  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("high", 3), { budget: 2560, escalated: true, steps: 1 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 0), { budget: 1536, escalated: false, steps: 0 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 2), { budget: 1536, escalated: false, steps: 0 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 3), { budget: 2048, escalated: true, steps: 1 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("low", 6), { budget: 2560, escalated: true, steps: 2 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("medium", 3), { budget: 2560, escalated: true, steps: 1 });
+  assert.deepEqual(resolveAdaptiveSplashThinkingBudget("high", 3), { budget: 3584, escalated: true, steps: 1 });
   assert.deepEqual(resolveAdaptiveSplashThinkingBudget("off", 5), { budget: undefined, escalated: false, steps: 0 });
 });
 
@@ -1051,6 +1069,13 @@ test("trace-driven guard fixes: /tmp bash heredoc block, heredoc-safe stale bund
   );
   assert.equal(logTips.length, 1);
   assert.match(logTips[0], /JSON "custom"/);
+
+  const scopeTips = detectPiVerifyUiUsageTips(
+    "pi-verify-ui --dom review.html",
+    '{"ok":false,"mode":"happy-dom","pageErrors":["REPORT is not defined"]}',
+  );
+  assert.equal(scopeTips.length, 1);
+  assert.match(scopeTips[0], /happy-dom isolates top-level const\/let/);
 
   assert.deepEqual(
     detectPiVerifyUiUsageTips(
